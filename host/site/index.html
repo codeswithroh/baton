@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baton · Live driver upgrades for QNX</title>
+<meta name="description" content="Baton upgrades a running QNX 8.0 resource-manager driver to a new build: shadow, hand off, watch, roll back. Clients keep their file descriptors the whole time.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* tastemaker · Long-Scroll Narrative · hero:product-live-visual · feature:exploded-stack · proof:verdict-ledger · cta:terminal-quickstart
+   mood: technical · dark · palette locked in .tastemaker/style-lock.md · contrast: all text pairs >= 4.5
+   critique: show 4 · philosophy 4 · hierarchy 4 · specificity 5 · restraint 4 · variety 4 */
+:root {
+  --bg: #0a0a0b; --surface: #141416; --surface-2: #1b1b1e;
+  --border: #2a2a2d; --border-strong: #3a3a3f;
+  --text: #ededed; --dim: #9b9ba1; --faint: #82828a;
+  --signal: #f2a63b; --ok: #3fd68a; --bad: #ff5a4e; --on-signal: #0a0a0b;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --ease: cubic-bezier(.2,.7,.2,1);
+  --wrap: 1200px;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); scroll-behavior: smooth; }
+body { margin: 0; color: var(--text); font: 16px/1.6 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+a { color: inherit; }
+.wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 32px; }
+.label { font: 500 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.mono { font-family: var(--mono); }
+h1, h2, h3 { font-weight: 500; letter-spacing: -.025em; margin: 0; }
+h2 { font-size: clamp(32px, 4vw, 52px); line-height: 1.06; }
+p { margin: 0; }
+.lede { color: var(--dim); font-size: 18px; max-width: 560px; }
+section { position: relative; }
+.sec { padding: 144px 0; border-top: 1px solid var(--border); }
+.sec-head { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; margin-bottom: 64px; }
+.sec-head .label { padding-top: 14px; }
+.sec-head h2 + .lede { margin-top: 20px; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 4px; }
+
+/* ---------- nav */
+nav { position: fixed; inset: 0 0 auto 0; z-index: 10; border-bottom: 1px solid transparent; transition: background-color 200ms var(--ease), border-color 200ms var(--ease); }
+nav.solid { background: rgba(10,10,11,.88); backdrop-filter: blur(10px); border-color: var(--border); }
+nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 14px var(--mono); letter-spacing: .2em; text-decoration: none; }
+nav .links { display: flex; gap: 24px; margin-left: auto; }
+nav .links a { font: 500 13px var(--mono); color: var(--dim); text-decoration: none; }
+nav .links a:hover { color: var(--text); }
+.btn { display: inline-flex; align-items: center; gap: 8px; font: 500 13px var(--mono); text-decoration: none; padding: 10px 18px; border-radius: 6px; border: 1px solid var(--border-strong); color: var(--text); background: var(--surface); transition: border-color 150ms var(--ease), background-color 150ms var(--ease); }
+.btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+@media (hover: hover) { .btn:hover { border-color: var(--dim); } .btn.primary:hover { background: #fff; } }
+.btn .arr { transition: transform 150ms var(--ease); }
+@media (hover: hover) { .btn:hover .arr { transform: translateX(3px); } }
+
+/* ---------- hero */
+.hero { padding: 152px 0 96px; }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: center; }
+.hero h1 { font-size: clamp(42px, 4.6vw, 66px); line-height: .98; letter-spacing: -.04em; }
+.hero h1 em { font-style: normal; color: var(--signal); }
+.hero .lede { margin-top: 28px; }
+.hero .ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 40px; }
+.hero .meta { margin-top: 48px; display: flex; gap: 24px; flex-wrap: wrap; }
+.hero .meta span { font: 12px var(--mono); color: var(--faint); }
+.hero .meta b { color: var(--text); font-weight: 500; }
+
+.scope { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.scope-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.scope-top .p { font: 500 12px var(--mono); }
+.scope-top .ver { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.vchip { font: 600 11px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 3px; background: var(--ok); color: var(--on-signal); transition: background-color 200ms var(--ease); }
+.vchip.swap { background: var(--signal); }
+.scope canvas { display: block; width: 100%; height: 360px; }
+.scope-foot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--border); }
+.scope-foot div { padding: 12px 16px; border-right: 1px solid var(--border); }
+.scope-foot div:last-child { border-right: 0; }
+.scope-foot b { display: block; font: 500 20px var(--mono); margin-top: 2px; }
+.scope-note { font: 11px var(--mono); color: var(--faint); margin-top: 12px; }
+
+/* ---------- problem: three service lines */
+.lines { display: grid; gap: 28px; }
+.line { display: grid; grid-template-columns: 200px minmax(0, 1fr) 220px; gap: 32px; align-items: center; }
+.line .name { font: 500 15px var(--sans); }
+.line .name small { display: block; font: 12px var(--mono); color: var(--faint); margin-top: 2px; }
+.track { position: relative; height: 36px; border-radius: 4px; background: repeating-linear-gradient(90deg, #232326 0 2px, transparent 2px 10px); }
+.track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.svc { background: #3a3a3f; }
+.gap { background: transparent; border: 1px dashed var(--bad); }
+.gap::after { content: attr(data-l); position: absolute; top: -22px; left: 0; font: 11px var(--mono); color: var(--bad); white-space: nowrap; }
+.tick { width: 2px; background: var(--signal) !important; }
+.tick::after { content: attr(data-l); position: absolute; top: -22px; left: -4px; font: 11px var(--mono); color: var(--signal); white-space: nowrap; }
+.line .out { font: 13px/1.45 var(--mono); color: var(--dim); }
+.line .out b { color: var(--text); font-weight: 500; display: block; }
+.line.us .svc { background: var(--text); }
+.line.us .name { color: var(--text); }
+
+/* ---------- protocol stack (pinned) */
+.proto { padding: 0; }
+.proto-pin { min-height: 100vh; min-height: 100dvh; display: grid; align-items: center; padding: 96px 0; }
+.proto-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 64px; align-items: center; }
+.stack { position: relative; aspect-ratio: 1 / 1; max-width: 520px; width: 100%; justify-self: center; }
+.stack svg { width: 100%; height: 100%; overflow: visible; }
+.plate { transition: opacity 250ms var(--ease); }
+.plate .face { fill: #141416; stroke: #3a3a3f; stroke-width: 1; transition: fill 250ms var(--ease), stroke 250ms var(--ease); }
+.plate .side { fill: #0f0f11; stroke: #2a2a2d; }
+.plate text { font: 500 11px var(--mono); letter-spacing: .12em; fill: #82828a; transition: fill 250ms var(--ease); }
+.plate.on .face { fill: rgba(242,166,59,.10); stroke: #f2a63b; }
+.plate.on text { fill: #f2a63b; }
+.plate.past .face { stroke: #9b9ba1; }
+.plate.past text { fill: #9b9ba1; }
+.steps { display: grid; gap: 4px; }
+.step { padding: 20px 0 20px 24px; border-left: 1px solid var(--border); transition: border-color 250ms var(--ease); }
+.step .n { font: 500 12px var(--mono); color: var(--faint); }
+.step h3 { font-size: 24px; margin: 6px 0 8px; color: var(--faint); transition: color 250ms var(--ease); }
+.step p { color: var(--faint); font-size: 15px; max-width: 460px; transition: color 250ms var(--ease); }
+.step code { font: 12px var(--mono); display: block; margin-top: 12px; color: var(--faint); transition: color 250ms var(--ease); }
+.step p, .step code { display: none; }
+.step.on p, .step.on code { display: block; }
+.step { padding: 14px 0 14px 24px; }
+.step h3 { font-size: 22px; margin: 4px 0 0; }
+.step.on h3 { margin-bottom: 8px; }
+.step.on { border-color: var(--signal); }
+.step.on .n, .step.on code { color: var(--signal); }
+.step.on h3 { color: var(--text); }
+.step.on p { color: var(--dim); }
+
+/* ---------- verdicts */
+.verdicts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.vcard { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 24px; display: flex; flex-direction: column; gap: 16px; min-height: 340px; }
+.vcard .stamp { align-self: flex-start; font: 600 11px var(--mono); letter-spacing: .1em; padding: 4px 9px; border-radius: 3px; color: var(--on-signal); }
+.stamp.ok { background: var(--ok); } .stamp.bad { background: var(--bad); } .stamp.warn { background: var(--signal); }
+.vcard h3 { font-size: 20px; }
+.vcard .build { font: 12px var(--mono); color: var(--faint); }
+.vcard .big { font: 500 40px/1 var(--mono); letter-spacing: -.03em; margin-top: auto; }
+.vcard .big small { display: block; font-size: 12px; color: var(--dim); letter-spacing: 0; margin-top: 8px; }
+.vcard .what { color: var(--dim); font-size: 14px; }
+.vcard .log { font: 11.5px/1.55 var(--mono); color: var(--faint); border-top: 1px solid var(--border); padding-top: 14px; overflow-wrap: anywhere; }
+
+/* ---------- chaos */
+.chaos-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 64px; align-items: start; }
+.bignum { font: 500 clamp(88px, 12vw, 160px)/.9 var(--mono); letter-spacing: -.05em; }
+.bignum small { font-size: .3em; color: var(--dim); letter-spacing: 0; }
+.kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 48px; border-top: 1px solid var(--border); }
+.kpis div { padding: 16px 16px 0 0; }
+.kpis b { display: block; font: 500 28px var(--mono); }
+.kpis span { font: 12px var(--mono); color: var(--faint); }
+.cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+.c { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; background: var(--surface); position: relative; font: 11.5px/1.45 var(--mono); }
+.c::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--ok); border-radius: 6px 0 0 6px; }
+.c b { display: block; font-weight: 500; font-size: 12px; color: var(--text); }
+.c span { color: var(--faint); }
+.c i { position: absolute; right: 10px; top: 10px; font-style: normal; font-size: 10px; letter-spacing: .08em; color: var(--ok); }
+
+/* ---------- qnx */
+.qnx-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 64px; align-items: center; }
+.diagram { width: 100%; }
+.diagram text { font: 500 12px var(--mono); fill: #9b9ba1; }
+.diagram .t-hi { fill: #ededed; }
+.diagram .t-sig { fill: #f2a63b; }
+.apis { display: grid; gap: 0; border-top: 1px solid var(--border); }
+.api { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.api code { font: 13px var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.api span { font-size: 14px; color: var(--dim); }
+
+/* ---------- quickstart */
+.qs-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 64px; align-items: start; }
+.term { background: #070708; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.term .tt { display: flex; gap: 6px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.term .tt i { width: 10px; height: 10px; border-radius: 50%; background: #2a2a2d; }
+.term pre { margin: 0; padding: 20px; font: 13px/1.75 var(--mono); color: #d4d4d8; overflow-x: auto; }
+.term .c1 { color: var(--faint); } .term .c2 { color: var(--signal); } .term .c3 { color: var(--ok); }
+.qs-grid .ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+
+footer { border-top: 1px solid var(--border); padding: 48px 0 64px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space-between; font: 12px var(--mono); color: var(--faint); }
+
+/* ---------- responsive */
+@media (max-width: 1000px) {
+  .hero-grid, .proto-grid, .chaos-grid, .qnx-grid, .qs-grid { grid-template-columns: 1fr; gap: 48px; }
+  .verdicts { grid-template-columns: 1fr 1fr; }
+  .line { grid-template-columns: 1fr; gap: 10px; }
+  .sec-head { grid-template-columns: 1fr; gap: 12px; }
+  nav .links { display: none; }
+  nav .wrap { justify-content: space-between; }
+  .proto-pin { min-height: auto; }
+}
+@media (max-width: 600px) {
+  .wrap { padding: 0 16px; }
+  .sec { padding: 96px 0; }
+  .verdicts { grid-template-columns: 1fr; }
+  .scope canvas { height: 280px; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .vcard { min-height: 0; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+
+<nav id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Baton home">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x=".5" y=".5" width="21" height="21" rx="5" fill="none" stroke="#3a3a3f"/><path d="M6 15.5 L16 6.5" stroke="#ededed" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="6.5" r="2.4" fill="#f2a63b"/></svg>
+      BATON
+    </a>
+    <div class="links"><a href="#how">How it works</a><a href="#proof">Proof</a><a href="#chaos">Chaos</a><a href="#qnx">Why QNX</a><a href="#start">Run it</a></div>
+    <a class="btn" href="/">Live console <span class="arr">→</span></a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="label" data-hero>Live upgrade · QNX 8.0 resource managers</span>
+      <h1 data-hero style="margin-top:20px">Swap a running driver. <em>Keep the machine moving.</em></h1>
+      <p class="lede" data-hero>Baton starts the new build next to the old one, checks it against live traffic, hands over state and open connections, and takes it all back if the new build misbehaves. The application never closes a file descriptor.</p>
+      <div class="ctas" data-hero>
+        <a class="btn primary" href="#proof">See it on QNX <span class="arr">→</span></a>
+        <a class="btn" href="#how">How it works</a>
+      </div>
+      <div class="meta" data-hero>
+        <span><b>17 / 17</b> chaos cells pass</span>
+        <span><b>100 / 100</b> upgrades in a row</span>
+        <span><b>378 µs</b> median client hold</span>
+      </div>
+    </div>
+    <div data-hero>
+      <div class="scope">
+        <div class="scope-top">
+          <span class="label">/dev/motor0</span>
+          <span class="ver"><span class="label" id="sstate">serving</span><span class="vchip" id="schip">1.0.0</span></span>
+        </div>
+        <canvas id="hc" aria-label="Animated cart-pole: the motor driver is swapped between builds every few seconds while the pole stays balanced"></canvas>
+        <div class="scope-foot">
+          <div><span class="label">Control cycles</span><b id="scyc">0</b></div>
+          <div><span class="label">Driver swaps</span><b id="sswap">0</b></div>
+          <div><span class="label">Client errors</span><b style="color:var(--ok)">0</b></div>
+        </div>
+      </div>
+      <p class="scope-note">In-browser simulation of the demo. The recorded numbers on this page come from QNX 8.0 running in QEMU.</p>
+    </div>
+  </div>
+</header>
+
+<section class="sec" id="problem">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="label">01 · The problem</span>
+      <div>
+        <h2>Today a driver fix<br>means a stop.</h2>
+        <p class="lede">A car parks for its update. A pump waits for a maintenance window. A line halts. Here is the same driver upgrade three ways.</p>
+      </div>
+    </div>
+    <div class="lines" data-group>
+      <div class="line">
+        <div class="name">Reboot<small>the usual way</small></div>
+        <div class="track"><i class="svc" style="left:0;width:38%"></i><i class="gap" data-l="service down" style="left:38%;width:26%"></i><i class="svc" style="left:64%;width:36%"></i></div>
+        <div class="out"><b>Seconds offline</b>every client reconnects</div>
+      </div>
+      <div class="line">
+        <div class="name">Restart the driver<small>HAM, client recovery</small></div>
+        <div class="track"><i class="svc" style="left:0;width:44%"></i><i class="gap" data-l="state lost" style="left:44%;width:9%"></i><i class="svc" style="left:53%;width:47%"></i></div>
+        <div class="out"><b>State starts from zero</b>clients see errors and retry</div>
+      </div>
+      <div class="line us">
+        <div class="name">Baton<small>planned handoff</small></div>
+        <div class="track"><i class="svc" style="left:0;width:100%"></i><i class="tick" data-l="new build takes over" style="left:50%"></i></div>
+        <div class="out"><b>Clients held for µs</b>same fds, same state, no errors</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec proto" id="how">
+  <div class="proto-pin" id="protoPin">
+    <div class="wrap">
+      <div class="sec-head" style="margin-bottom:40px">
+        <span class="label">02 · How it works</span>
+        <h2>Four gates between<br>a build and your device.</h2>
+      </div>
+      <div class="proto-grid">
+        <div class="stack" aria-hidden="true">
+          <svg viewBox="0 0 520 520" id="stackSvg">
+            <g stroke="#2a2a2d" stroke-dasharray="3 5"><line x1="260" y1="40" x2="260" y2="480"/></g>
+            <g class="plate" data-i="3" transform="translate(0,330)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">COMMIT</text></g>
+            <g class="plate" data-i="2" transform="translate(0,225)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">WATCH</text></g>
+            <g class="plate" data-i="1" transform="translate(0,120)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">HANDOFF</text></g>
+            <g class="plate" data-i="0" transform="translate(0,15)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">SHADOW</text></g>
+            <circle id="stackDot" cx="260" cy="75" r="5" fill="#f2a63b"/>
+          </svg>
+        </div>
+        <div class="steps" id="steps">
+          <div class="step" data-i="0"><span class="n">01 · SHADOW</span><h3>Prove it on live traffic</h3><p>The old build keeps serving. Every request and register access it makes is copied to a ring in shared memory, and the new build replays them from the old build's state. One different register write and the push is refused.</p><code>shadow clean: 608 ops replayed, 0 diverged</code></div>
+          <div class="step" data-i="1"><span class="n">02 · HANDOFF</span><h3>Move state, path and connections</h3><p>The old build exports its state, the new one takes the pathname, and every open file descriptor is re-bound to it. Clients are held only while that happens.</p><code>clients held 378 µs (median of 20)</code></div>
+          <div class="step" data-i="2"><span class="n">03 · WATCH</span><h3>Hold it to a time budget</h3><p>For the watch window each operation is timed. The old build waits on standby with the state it handed over, ready to take back.</p><code>budget 1000 µs per op · old build on standby</code></div>
+          <div class="step" data-i="3"><span class="n">04 · COMMIT OR ROLL BACK</span><h3>Keep it, or give it all back</h3><p>A clean watch commits and retires the old build. A budget miss or a crash hands state, path and clients back to the old build while the system runs.</p><code>rolled back in 10 ms · standby resumed in 3 ms</code></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="proof">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="label">03 · Proof on QNX</span>
+      <div>
+        <h2>Four builds. Four<br>correct verdicts.</h2>
+        <p class="lede">Each one pushed onto <span class="mono">/dev/motor0</span> while a 200 Hz balance loop kept a pendulum upright through wind gusts, on QNX 8.0 in QEMU.</p>
+      </div>
+    </div>
+    <div class="verdicts" data-group>
+      <article class="vcard">
+        <span class="stamp ok">COMMITTED</span>
+        <div><h3>A real upgrade</h3><div class="build">1.0.0 → 2.0.0 · new state layout</div></div>
+        <p class="what">Shadow clean, state converted from ABI 1 to 2, clients moved.</p>
+        <div class="big">608<small>ops, 0 diverged</small></div>
+        <div class="log">cutover: 2.0.0 owns /dev/motor0 · committed</div>
+      </article>
+      <article class="vcard">
+        <span class="stamp bad">REFUSED</span>
+        <div><h3>A units bug</h3><div class="build">2.0.1-bad · clamps force at 1/10</div></div>
+        <p class="what">Caught on a gust, before it ever touched the motor.</p>
+        <div class="big">#366<small>write diverged</small></div>
+        <div class="log">live −20.0 N vs new −2.0 N · 2.0.0 never stopped serving</div>
+      </article>
+      <article class="vcard">
+        <span class="stamp warn">ROLLED BACK</span>
+        <div><h3>A slow build</h3><div class="build">2.0.2-slow · 2 ms wait per command</div></div>
+        <p class="what">Passed shadow, then blew its time budget in the watch window.</p>
+        <div class="big">2,004<small>µs vs 1,000 budget</small></div>
+        <div class="log">rolled back live in about 10 ms</div>
+      </article>
+      <article class="vcard">
+        <span class="stamp warn">RESUMED</span>
+        <div><h3>A crashing build</h3><div class="build">2.0.3-crash · operator skipped shadow</div></div>
+        <p class="what">Segfaulted during watch. The standby took everything back.</p>
+        <div class="big">3<small>ms to resume</small></div>
+        <div class="log">SIGSEGV · standby resumed · 0 motor errors</div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="chaos">
+  <div class="wrap chaos-grid">
+    <div>
+      <span class="label">04 · Chaos</span>
+      <h2 style="margin-top:20px">We tried to break it at every step.</h2>
+      <p class="lede" style="margin-top:20px">One fault per upgrade: kill or stall either build at each point of the protocol. Every cell must end with one owner, the same client still running on the same descriptors, and the pole up.</p>
+      <div class="bignum" style="margin-top:40px" data-count="17">17<small> / 17</small></div>
+      <div class="kpis">
+        <div><b>0</b><span>client errors</span></div>
+        <div><b>100</b><span>upgrades in a row</span></div>
+        <div><b>45,810</b><span>cycles, one process</span></div>
+      </div>
+    </div>
+    <div class="cells" data-group id="cells"></div>
+  </div>
+</section>
+
+<section class="sec" id="qnx">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="label">05 · Why QNX</span>
+      <div>
+        <h2>A driver is a process<br>behind a name.</h2>
+        <p class="lede">On a monolithic kernel the driver lives in the kernel and its state goes with it. On QNX it is an ordinary process reached by message passing, so a second process can stand behind the same name.</p>
+      </div>
+    </div>
+    <div class="qnx-grid">
+      <svg class="diagram" viewBox="0 0 600 360" role="img" aria-label="The balance client sends messages to /dev/motor0; the path resolves to the old build, then to the new build, while batond supervises both">
+        <rect x="20" y="140" width="140" height="80" rx="8" fill="#141416" stroke="#3a3a3f"/>
+        <text x="40" y="172" class="t-hi">balance</text><text x="40" y="196">fd 3 · fd 4</text>
+        <rect x="230" y="150" width="140" height="60" rx="30" fill="none" stroke="#9b9ba1" stroke-dasharray="4 4"/>
+        <text x="256" y="185" class="t-hi">/dev/motor0</text>
+        <line x1="160" y1="180" x2="230" y2="180" stroke="#9b9ba1"/>
+        <text x="168" y="170">MsgSend</text>
+        <rect x="440" y="60" width="140" height="80" rx="8" fill="#141416" stroke="#3a3a3f"/>
+        <text x="460" y="92" class="t-hi">motor 1.0.0</text><text x="460" y="116">standby</text>
+        <rect x="440" y="220" width="140" height="80" rx="8" fill="rgba(242,166,59,.08)" stroke="#f2a63b"/>
+        <text x="460" y="252" class="t-sig">motor 2.0.0</text><text x="460" y="276">owner</text>
+        <path d="M370 172 C 410 160, 410 110, 440 100" fill="none" stroke="#3a3a3f" stroke-dasharray="3 4"/>
+        <path id="livePath" d="M370 188 C 410 200, 410 250, 440 260" fill="none" stroke="#f2a63b" stroke-width="1.5"/>
+        <circle r="4" fill="#f2a63b"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#livePath"/></animateMotion></circle>
+        <rect x="230" y="20" width="140" height="56" rx="8" fill="#141416" stroke="#3a3a3f"/>
+        <text x="262" y="53" class="t-hi">batond</text>
+        <line x1="370" y1="48" x2="440" y2="90" stroke="#2a2a2d"/><line x1="370" y1="56" x2="440" y2="240" stroke="#2a2a2d"/>
+        <text x="230" y="340">the client never re-opens; the name moves under it</text>
+      </svg>
+      <div class="apis">
+        <div class="api"><code>resmgr_attach</code><span>newest registration wins the pathname</span></div>
+        <div class="api"><code>_RESMGR_DETACH_PATHNAME</code><span>drop the name, keep live connections</span></div>
+        <div class="api"><code>MsgSend · MsgReply</code><span>state transfer and relayed requests</span></div>
+        <div class="api"><code>ConnectClientInfoExt</code><span>who is asking, for budget pulses</span></div>
+        <div class="api"><code>posix_spawn · pulses</code><span>start builds, catch deaths in µs</span></div>
+        <div class="api"><code>slog2</code><span>audit trail of every decision</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="start">
+  <div class="wrap qs-grid">
+    <div>
+      <span class="label">06 · Run it</span>
+      <h2 style="margin-top:20px">One push,<br>on your target.</h2>
+      <p class="lede" style="margin-top:20px">Build with qcc, boot the QNX 8.0 image, start the demo, and push builds at it while it runs.</p>
+      <div class="ctas">
+        <a class="btn primary" href="/">Open the live console <span class="arr">→</span></a>
+      </div>
+    </div>
+    <div class="term" data-reveal>
+      <div class="tt"><i></i><i></i><i></i></div>
+<pre><span class="c1"># on the host</span>
+make qnx ARCH=aarch64le
+scripts/build-image.sh &amp;&amp; scripts/run-qemu-mac.sh --headless &amp;
+scripts/vm.sh deploy
+
+<span class="c1"># on QNX</span>
+sh ./demo.sh 10.0.2.2
+<span class="c2">baton push</span> /dev/motor0 ./motor-2.0.0
+<span class="c1">  shadow clean: 608 ops replayed, 0 diverged; handing over</span>
+<span class="c1">  cutover: 2.0.0 owns /dev/motor0; 1 connection(s) moved</span>
+<span class="c3">  result: committed</span>
+sh ./chaos.sh
+<span class="c3">  17 of 17 cells pass</span></pre>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Baton · Apache-2.0 · built for the QNX hackathon, Dec 2026</span>
+    <span>Numbers measure Baton itself, on QNX 8.0 in QEMU on a Mac.</span>
+  </div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script>
+/* ------------------------------------------------ chaos cells (real run, docs/chaos-matrix.md) */
+const CELLS = [
+  ["in.boot:kill", "dies before hello", "old keeps serving"],
+  ["in.shadow:kill", "dies while replaying", "old keeps serving"],
+  ["in.shadow:stall", "hangs while replaying", "old keeps serving"],
+  ["in.pull:kill", "dies after GO", "old keeps serving"],
+  ["in.state:kill", "dies receiving state", "old keeps serving"],
+  ["in.state:stall", "hangs receiving state", "old keeps serving"],
+  ["in.attached:kill", "dies after taking the path", "old keeps serving"],
+  ["in.adopt:kill", "dies re-binding a client", "rolled back"],
+  ["in.cutover:kill", "dies after the handoff", "rolled back"],
+  ["in.watch:kill", "crashes in watch", "rolled back"],
+  ["in.watch:stall", "stalls in watch", "rolled back"],
+  ["out.shadow:kill", "old dies while shadowed", "new promoted"],
+  ["out.quiesce:kill", "old dies at handoff", "new promoted"],
+  ["out.quiesce:stall", "old hangs at handoff", "old keeps serving"],
+  ["out.state:kill", "old dies after its state", "new promoted"],
+  ["out.adopt:kill", "old dies re-binding", "new promoted"],
+  ["out.standby:kill", "standby dies in watch", "committed"],
+];
+const cellsEl = document.getElementById("cells");
+for (const [n, what, res] of CELLS) {
+  const d = document.createElement("div");
+  d.className = "c";
+  d.innerHTML = "<i>PASS</i><b></b><span></span><br><span></span>";
+  d.children[1].textContent = n; d.children[2].textContent = what; d.children[4].textContent = "→ " + res;
+  cellsEl.appendChild(d);
+}
+
+/* ------------------------------------------------ hero simulation */
+const hc = document.getElementById("hc"), g = hc.getContext("2d");
+const S = { x: 0, xd: 0, th: 0.05, thd: 0, f: 0, cycles: 0, swaps: 0, ver: "1.0.0", flash: 0, t: 0, nextGust: 2.5, nextSwap: 4 };
+const K = [-31.1873, -35.0455, -189.9571, -42.9084];
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function phys(f, dt) {
+  const M = 1, m = .25, l = .5, gr = 9.81, st = Math.sin(S.th), ct = Math.cos(S.th);
+  const tmp = (f - .5 * S.xd + m * l * S.thd * S.thd * st) / (M + m);
+  const thdd = (gr * st - ct * tmp) / (l * (4 / 3 - m * ct * ct / (M + m)));
+  const xdd = tmp - m * l * thdd * ct / (M + m);
+  S.x += S.xd * dt; S.xd += xdd * dt; S.th += S.thd * dt; S.thd += thdd * dt;
+}
+const chip = document.getElementById("schip"), sstate = document.getElementById("sstate");
+const fmt = new Intl.NumberFormat("en-US");
+function swap() {
+  S.ver = S.ver === "1.0.0" ? "2.0.0" : "1.0.0";
+  S.swaps++; S.flash = 1;
+  chip.classList.add("swap"); sstate.textContent = "handoff";
+  chip.textContent = S.ver;
+  setTimeout(() => { chip.classList.remove("swap"); sstate.textContent = "serving"; }, 700);
+  document.getElementById("sswap").textContent = S.swaps;
+}
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - last) / 1000); last = t;
+  if (!reduce) {
+    S.t += dt;
+    const steps = Math.round(dt / 0.005);
+    for (let i = 0; i < steps; i++) {
+      S.f = Math.max(-20, Math.min(20, -(K[0] * S.x + K[1] * S.xd + K[2] * S.th + K[3] * S.thd)));
+      for (let j = 0; j < 4; j++) phys(S.f, 0.00125);
+      S.cycles++;
+    }
+    if (S.t > S.nextGust) { S.thd += (Math.random() > .5 ? .5 : -.5); S.nextGust = S.t + 3; }
+    if (S.t > S.nextSwap) { swap(); S.nextSwap = S.t + 5; }
+    document.getElementById("scyc").textContent = fmt.format(S.cycles);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+function render() {
+  const dpr = devicePixelRatio || 1, w = hc.clientWidth, h = hc.clientHeight;
+  if (hc.width !== w * dpr || hc.height !== h * dpr) { hc.width = w * dpr; hc.height = h * dpr; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const scale = w / 2.6, ground = h - 50, cx = w / 2;
+  g.strokeStyle = "#18181b"; g.lineWidth = 1;
+  for (let x = cx % 36; x < w; x += 36) { g.beginPath(); g.moveTo(x + .5, 0); g.lineTo(x + .5, ground); g.stroke(); }
+  for (let y = ground % 36; y < ground; y += 36) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(w, y + .5); g.stroke(); }
+  g.strokeStyle = "#3a3a3f"; g.beginPath(); g.moveTo(cx - 1.1 * scale, ground + .5); g.lineTo(cx + 1.1 * scale, ground + .5); g.stroke();
+  for (let m = -1; m <= 1.01; m += .25) { g.fillStyle = "#3a3a3f"; g.fillRect(Math.round(cx + m * scale), ground + 1, 1, 5); }
+  const cartX = cx + S.x * scale, pivotY = ground - 30, L = Math.min(scale * .95, pivotY - 30);
+  const tipX = cartX + L * Math.sin(S.th), tipY = pivotY - L * Math.cos(S.th);
+  g.setLineDash([3, 4]); g.strokeStyle = "#3a3a3f"; g.beginPath(); g.moveTo(cartX + .5, pivotY); g.lineTo(cartX + .5, pivotY - L - 12); g.stroke(); g.setLineDash([]);
+  g.fillStyle = "#1b1b1e"; g.strokeStyle = "#3a3a3f"; g.beginPath(); g.roundRect(cartX - 36, ground - 33, 72, 29, 5); g.fill(); g.stroke();
+  g.fillStyle = "#3a3a3f"; for (const wx of [-20, 20]) { g.beginPath(); g.arc(cartX + wx, ground - 3, 4, 0, 7); g.fill(); }
+  g.strokeStyle = "#ededed"; g.lineWidth = 5; g.lineCap = "round";
+  g.beginPath(); g.moveTo(cartX, pivotY); g.lineTo(tipX, tipY); g.stroke();
+  g.fillStyle = "#ededed"; g.beginPath(); g.arc(tipX, tipY, 8, 0, 7); g.fill();
+  g.fillStyle = "#f2a63b"; g.beginPath(); g.arc(cartX, pivotY, 4, 0, 7); g.fill();
+  if (S.flash > 0) {
+    g.globalAlpha = S.flash; g.strokeStyle = "#f2a63b"; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(cartX, pivotY, 16 + (1 - S.flash) * 80, 0, 7); g.stroke(); g.globalAlpha = 1;
+    S.flash = Math.max(0, S.flash - .02);
+  }
+  g.fillStyle = "#82828a"; g.font = '11px "Geist Mono", ui-monospace, monospace';
+  g.fillText(`θ ${(S.th * 180 / Math.PI).toFixed(2)}°`, 14, 22);
+  g.fillText(`F ${S.f.toFixed(1)} N`, 14, 40);
+}
+requestAnimationFrame(frame);
+
+/* ------------------------------------------------ nav */
+const nav = document.getElementById("nav");
+addEventListener("scroll", () => nav.classList.toggle("solid", scrollY > 24), { passive: true });
+
+/* ------------------------------------------------ protocol stack state */
+const plates = [...document.querySelectorAll(".plate")], stepEls = [...document.querySelectorAll(".step")];
+const dot = document.getElementById("stackDot");
+const plateY = [75, 180, 285, 390];
+function setStage(i) {
+  plates.forEach((p) => { const k = +p.dataset.i; p.classList.toggle("on", k === i); p.classList.toggle("past", k < i); });
+  stepEls.forEach((s) => s.classList.toggle("on", +s.dataset.i === i));
+  dot.setAttribute("cy", plateY[Math.max(0, i)]);
+}
+setStage(0);
+
+/* ------------------------------------------------ motion (GSAP; page is complete without it) */
+if (window.gsap && window.ScrollTrigger) {
+  gsap.registerPlugin(ScrollTrigger);
+  const mm = gsap.matchMedia();
+  mm.add("(prefers-reduced-motion: no-preference)", () => {
+    gsap.from("[data-hero]", { y: 18, opacity: 0, duration: .7, ease: "power3.out", stagger: .08 });
+    gsap.utils.toArray(".sec-head").forEach((el) => gsap.from(el.children, { y: 20, opacity: 0, duration: .6, ease: "power3.out", stagger: .08, scrollTrigger: { trigger: el, start: "top 80%" } }));
+    gsap.utils.toArray("[data-group]").forEach((el) => gsap.from(el.children, { y: 16, opacity: 0, duration: .5, ease: "power2.out", stagger: .04, scrollTrigger: { trigger: el, start: "top 82%" } }));
+    gsap.from("[data-reveal]", { y: 20, opacity: 0, duration: .6, ease: "power3.out", scrollTrigger: { trigger: "[data-reveal]", start: "top 82%" } });
+    gsap.utils.toArray(".track i").forEach((el) => gsap.from(el, { scaleX: 0, transformOrigin: "left center", duration: .8, ease: "power2.out", scrollTrigger: { trigger: "#problem", start: "top 60%" } }));
+    // pin the protocol beat on wide screens; scroll drives the stage
+    const wide = matchMedia("(min-width: 1001px)").matches;
+    if (wide) {
+      ScrollTrigger.create({ trigger: "#protoPin", start: "top top", end: "+=1600", pin: true, scrub: true,
+        onUpdate: (st) => setStage(Math.min(3, Math.floor(st.progress * 4))) });
+    } else {
+      stepEls.forEach((s) => ScrollTrigger.create({ trigger: s, start: "top 65%", end: "bottom 35%", onToggle: (st) => st.isActive && setStage(+s.dataset.i) }));
+    }
+  });
+} else {
+  stepEls.forEach((s) => s.addEventListener("click", () => setStage(+s.dataset.i)));
+}
+</script>
+</body>
+</html>

@@ -3,234 +3,374 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Baton</title>
+<title>Baton · Live console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg: #0b0d10;
-    --panel: #12161b;
-    --line: #232a33;
-    --text: #e6e9ee;
-    --dim: #8a94a3;
-    --faint: #5a6472;
-    --ok: #3ddc97;
-    --warn: #ffb547;
-    --bad: #ff5d5d;
-    --info: #6cb6ff;
-    --violet: #b892ff;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
-  header { display: flex; align-items: baseline; gap: 14px; padding: 18px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  header h1 { margin: 0; font: 700 20px var(--mono); letter-spacing: .14em; }
-  header .sub { color: var(--dim); }
-  header .demo { margin-left: auto; color: #111; background: var(--warn); font: 600 11px var(--mono); padding: 3px 8px; border-radius: 4px; display: none; }
-  header .conn { margin-left: auto; font: 12px var(--mono); color: var(--faint); }
-  header .demo.on + .conn { margin-left: 12px; }
-  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } header { padding: 14px 16px; } }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
-  .panel h2 { margin: 0 0 10px; font: 600 11px var(--mono); letter-spacing: .12em; color: var(--dim); text-transform: uppercase; }
-  .stage canvas { width: 100%; height: 300px; display: block; }
-  .controls { display: flex; gap: 8px; margin-top: 10px; }
-  button { background: #1b2129; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; font: 13px var(--sans); cursor: pointer; }
-  button:hover { border-color: var(--dim); }
-  .force { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--dim); font: 12px var(--mono); }
-  .force .bar { flex: 1; height: 6px; background: #1b2129; border-radius: 3px; position: relative; overflow: hidden; }
-  .force .bar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--info); }
-  .side { display: grid; gap: 16px; align-content: start; }
-  .big { display: flex; align-items: baseline; gap: 10px; }
-  .big .n { font: 700 56px/1 var(--mono); color: var(--ok); }
-  .big .n.bad { color: var(--bad); }
-  .big .of { color: var(--dim); font: 13px var(--mono); }
-  .kv { display: flex; gap: 18px; margin-top: 8px; color: var(--dim); font: 12px var(--mono); flex-wrap: wrap; }
-  .kv b { color: var(--text); font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
-  td { padding: 6px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
-  tr:first-child td { border-top: 0; }
-  .role { padding: 2px 7px; border-radius: 4px; font-size: 11px; }
-  .role.owner { background: rgba(61,220,151,.14); color: var(--ok); }
-  .role.standby { background: rgba(108,182,255,.14); color: var(--info); }
-  .role.incoming { background: rgba(184,146,255,.16); color: var(--violet); }
-  .role.relay { background: rgba(138,148,163,.14); color: var(--dim); }
-  .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-  .step { text-align: center; padding: 8px 2px; border-radius: 6px; border: 1px solid var(--line); color: var(--faint); font: 600 11px var(--mono); letter-spacing: .05em; }
-  .step.done { color: var(--text); border-color: #36414d; }
-  .step.now { color: #0b0d10; background: var(--violet); border-color: var(--violet); }
-  .step.ok { color: #0b0d10; background: var(--ok); border-color: var(--ok); }
-  .step.bad { color: #0b0d10; background: var(--bad); border-color: var(--bad); }
-  .step.warn { color: #0b0d10; background: var(--warn); border-color: var(--warn); }
-  .verdict { margin-top: 10px; font: 13px var(--mono); color: var(--dim); min-height: 1.4em; }
-  .timeline { grid-column: 1 / -1; }
-  .log { max-height: 300px; overflow: auto; font: 12px/1.6 var(--mono); }
-  .log div { display: grid; grid-template-columns: 70px 74px 1fr; gap: 10px; padding: 2px 0; }
-  .log .t { color: var(--faint); }
-  .log .k { text-transform: uppercase; font-size: 10px; letter-spacing: .08em; padding-top: 2px; }
-  .k.spawn, .k.info { color: var(--dim); } .k.shadow { color: var(--violet); } .k.cutover { color: var(--info); }
-  .k.commit { color: var(--ok); } .k.refused, .k.budget { color: var(--warn); } .k.rollback, .k.error { color: var(--bad); }
-  .empty { color: var(--faint); font: 12px var(--mono); }
-  .k.promote { color: var(--ok); } .k.hold { color: var(--info); } .k.chaos { color: var(--violet); }
-  .wide { grid-column: 1 / -1; }
-  .attr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
-  .attr .cell { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
-  .attr .lbl { font: 11px var(--mono); color: var(--dim); display: flex; align-items: center; gap: 6px; }
-  .attr .val { font: 700 28px/1.2 var(--mono); }
-  .attr .sub { font: 11px var(--mono); color: var(--faint); }
-  .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
-  .sw.handoff { background: var(--violet); } .sw.upgrade { background: var(--info); } .sw.base { background: #4a5563; }
-  .chart canvas { width: 100%; height: 120px; display: block; }
-  .holdbox { margin-top: 12px; display: none; }
-  .holdbox .bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: #1b2129; }
-  .holdbox .bar i { display: block; height: 100%; }
-  .holdbox .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font: 11px var(--mono); color: var(--dim); }
-  .holdbox .legend b { color: var(--text); font-weight: 600; }
-  .holdbox .title { font: 12px var(--mono); color: var(--dim); margin-bottom: 6px; }
-  .holdbox .title b { color: var(--text); }
-  .seg-snap { background: #6cb6ff; } .seg-state { background: #b892ff; } .seg-detach { background: #ffb547; } .seg-rebind { background: #3ddc97; }
-  .matrix { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
-  .mcell { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; font: 11px/1.45 var(--mono); }
-  .mcell .n { color: var(--text); font-weight: 600; font-size: 12px; overflow-wrap: anywhere; }
-  .mcell .r { color: var(--dim); }
-  .mcell.pass { border-color: rgba(61,220,151,.45); background: rgba(61,220,151,.06); }
-  .mcell.fail { border-color: rgba(255,93,93,.6); background: rgba(255,93,93,.08); }
-  .mcell .v { float: right; font-weight: 700; }
-  .mcell.pass .v { color: var(--ok); } .mcell.fail .v { color: var(--bad); }
-  .msum { font: 12px var(--mono); color: var(--dim); margin: -4px 0 10px; }
+/* tastemaker · app shell · flight-instrument · dark · contrast: all text pairs >= 4.5 (see .tastemaker/style-lock.md) */
+:root {
+  --bg: #0a0a0b; --surface: #141416; --surface-2: #1b1b1e;
+  --border: #2a2a2d; --border-strong: #3a3a3f;
+  --text: #ededed; --dim: #9b9ba1; --faint: #82828a;
+  --signal: #f2a63b; --ok: #3fd68a; --bad: #ff5a4e; --on-signal: #0a0a0b;
+  --signal-a: rgba(242,166,59,.12); --ok-a: rgba(63,214,138,.10); --bad-a: rgba(255,90,78,.10);
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --ease: cubic-bezier(.2,.7,.2,1);
+}
+* { box-sizing: border-box; }
+html, body { background: var(--bg); }
+body { margin: 0; color: var(--text); font: 14px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+
+/* ---------- top bar */
+.bar { display: flex; align-items: center; gap: 16px; height: 56px; padding: 0 24px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: rgba(10,10,11,.92); backdrop-filter: blur(8px); z-index: 5; }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 14px var(--mono); letter-spacing: .18em; }
+.brand svg { display: block; }
+.crumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { font: 500 11px var(--mono); letter-spacing: .04em; color: var(--dim); border: 1px solid var(--border); border-radius: 3px; padding: 3px 8px; white-space: nowrap; }
+.chip.demo { color: var(--on-signal); background: var(--signal); border-color: var(--signal); display: none; }
+.spacer { flex: 1; }
+.conn { display: flex; align-items: center; gap: 8px; font: 500 12px var(--mono); color: var(--dim); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.conn.live .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-a); }
+.conn.down .dot { background: var(--bad); }
+.navlink { font: 500 12px var(--mono); color: var(--dim); text-decoration: none; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.navlink:hover { color: var(--text); border-color: var(--border-strong); }
+
+/* ---------- grid */
+main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; padding: 12px 24px 32px; max-width: 1880px; margin: 0 auto; }
+.col { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.wide { grid-column: 1 / -1; }
+@media (max-width: 1080px) { main { grid-template-columns: 1fr; padding: 12px 16px 24px; } .bar { padding: 0 16px; } .crumbs { display: none; } }
+
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; min-width: 0; position: relative; }
+.ph { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.ph h2 { margin: 0; font: 500 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.ph .tag { margin-left: auto; font: 500 11px var(--mono); color: var(--faint); }
+.label { font: 500 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+
+/* ---------- plant */
+.stage { padding-bottom: 0; overflow: hidden; }
+.stage canvas { width: 100%; height: 340px; display: block; }
+.readouts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; border-top: 1px solid var(--border); margin: 0 -20px; }
+.ro { padding: 14px 20px; border-right: 1px solid var(--border); min-width: 0; }
+.ro .v { font: 500 26px/1.15 var(--mono); letter-spacing: -.01em; margin-top: 4px; }
+.ro .v small { font-size: 13px; color: var(--dim); margin-left: 4px; }
+.fbar { height: 4px; background: var(--surface-2); border-radius: 2px; margin-top: 10px; position: relative; overflow: hidden; }
+.fbar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--border-strong); }
+.fbar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--text); }
+.actions { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 14px 20px; }
+button { font: 500 12px var(--mono); letter-spacing: .04em; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 6px; padding: 8px 16px; cursor: pointer; transition: border-color 150ms var(--ease), background-color 150ms var(--ease); }
+@media (hover: hover) { button:hover { border-color: var(--dim); background: #222226; } }
+button:active { transform: translateY(1px); }
+button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+/* ---------- loop panel */
+.hero-num { display: flex; align-items: baseline; gap: 12px; }
+.hero-num .n { font: 500 64px/1 var(--mono); letter-spacing: -.03em; }
+.hero-num .u { font: 500 13px var(--mono); color: var(--dim); }
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 18px -20px -18px; border-top: 1px solid var(--border); }
+.stats > div { padding: 12px 20px; border-right: 1px solid var(--border); }
+.stats > div:last-child { border-right: 0; }
+.stats b { display: block; font: 500 18px/1.3 var(--mono); margin-top: 2px; }
+.stats b.ok { color: var(--ok); } .stats b.bad { color: var(--bad); }
+
+/* ---------- pipeline */
+.pipe { display: grid; grid-template-columns: repeat(5, 1fr); position: relative; margin: 6px 0 4px; }
+.pipe::before { content: ""; position: absolute; left: 10%; right: 10%; top: 11px; height: 1px; background: var(--border-strong); }
+.node { display: flex; flex-direction: column; align-items: center; gap: 10px; position: relative; }
+.node .pin { width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface); display: grid; place-items: center; transition: background-color 200ms var(--ease), border-color 200ms var(--ease); }
+.node .pin::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); transition: background-color 200ms var(--ease); }
+.node .nm { font: 500 11px var(--mono); letter-spacing: .08em; color: var(--faint); }
+.node.done .pin { border-color: var(--dim); } .node.done .pin::after { background: var(--dim); } .node.done .nm { color: var(--dim); }
+.node.now .pin { border-color: var(--signal); background: var(--signal-a); } .node.now .pin::after { background: var(--signal); }
+.node.now .nm { color: var(--signal); }
+.node.now .pin { animation: pulse 1.4s var(--ease) infinite; }
+.node.ok .pin { border-color: var(--ok); background: var(--ok-a); } .node.ok .pin::after { background: var(--ok); } .node.ok .nm { color: var(--ok); }
+.node.bad .pin { border-color: var(--bad); background: var(--bad-a); } .node.bad .pin::after { background: var(--bad); } .node.bad .nm { color: var(--bad); }
+.node.warn .pin { border-color: var(--signal); background: var(--signal-a); } .node.warn .pin::after { background: var(--signal); } .node.warn .nm { color: var(--signal); }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(242,166,59,.35); } 50% { box-shadow: 0 0 0 6px rgba(242,166,59,0); } }
+.verdict { display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); min-height: 48px; }
+.stamp { flex: none; font: 600 11px var(--mono); letter-spacing: .1em; padding: 3px 8px; border-radius: 3px; color: var(--dim); border: 1px solid var(--border-strong); }
+.stamp.ok { color: var(--on-signal); background: var(--ok); border-color: var(--ok); }
+.stamp.bad { color: var(--on-signal); background: var(--bad); border-color: var(--bad); }
+.stamp.warn, .stamp.now { color: var(--on-signal); background: var(--signal); border-color: var(--signal); }
+.vtext { font: 13px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+
+.hold { margin-top: 16px; display: none; }
+.hold .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.hold .top b { font: 500 20px var(--mono); }
+.segs { display: flex; height: 8px; gap: 2px; }
+.segs i { display: block; height: 100%; border-radius: 1px; }
+.legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.legend div { font: 11px/1.4 var(--mono); color: var(--faint); }
+.legend b { display: block; color: var(--text); font-weight: 500; font-size: 12px; }
+.sw { display: inline-block; width: 8px; height: 8px; border-radius: 1px; margin-right: 6px; vertical-align: 0; }
+.c1 { background: #ededed; } .c2 { background: #9b9ba1; } .c3 { background: #5d5d63; } .c4 { background: var(--signal); }
+
+/* ---------- drivers */
+.drv { display: grid; gap: 10px; }
+.path { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--bg); }
+.path .p { font: 500 13px var(--mono); display: flex; align-items: center; gap: 8px; }
+.path .p::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.builds { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.build { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.build .ver { color: var(--text); font-weight: 500; }
+.build .pid { color: var(--faint); }
+.role { font: 600 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; padding: 2px 6px; border-radius: 3px; }
+.role.owner { color: var(--on-signal); background: var(--ok); }
+.role.incoming { color: var(--on-signal); background: var(--signal); }
+.role.standby { color: var(--text); border: 1px solid var(--dim); }
+.role.relay { color: var(--dim); border: 1px solid var(--border-strong); }
+.build.owner { border-color: rgba(63,214,138,.4); }
+.build.incoming { border-color: rgba(242,166,59,.5); }
+.empty { color: var(--faint); font: 12px var(--mono); }
+
+/* ---------- attribution */
+.attr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.cell { border-left: 2px solid var(--border-strong); padding: 2px 0 2px 14px; }
+.cell.h { border-color: var(--signal); } .cell.u { border-color: var(--dim); } .cell.b { border-color: #4a4a50; }
+.cell .val { font: 500 32px/1.15 var(--mono); margin: 4px 0 2px; }
+.cell .sub { font: 11px var(--mono); color: var(--faint); }
+.chart canvas { width: 100%; height: 132px; display: block; }
+
+/* ---------- chaos */
+.msum { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
+.msum b { font: 500 28px var(--mono); }
+.msum span { font: 12px var(--mono); color: var(--dim); }
+.matrix { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 6px; }
+.mc { border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px; font: 11px/1.45 var(--mono); background: var(--bg); position: relative; overflow: hidden; animation: in 220ms var(--ease) both; }
+.mc::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--ok); }
+.mc.fail::before { background: var(--bad); }
+.mc .n { color: var(--text); font-weight: 500; font-size: 12px; overflow-wrap: anywhere; padding-right: 36px; }
+.mc .r { color: var(--faint); }
+.mc .v { position: absolute; right: 10px; top: 9px; font-weight: 600; font-size: 10px; letter-spacing: .08em; color: var(--ok); }
+.mc.fail .v { color: var(--bad); }
+@keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* ---------- log */
+.log { max-height: 340px; overflow: auto; font: 12px/1.6 var(--mono); margin: 0 -20px -18px; border-top: 1px solid var(--border); }
+.log > div { display: grid; grid-template-columns: 84px 92px minmax(0, 1fr); gap: 12px; padding: 6px 20px; border-bottom: 1px solid #1d1d20; }
+.log > div:first-child { animation: in 200ms var(--ease) both; }
+.log .t { color: var(--faint); }
+.log .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; padding-top: 2px; color: var(--dim); }
+.log .x { color: #d4d4d8; overflow-wrap: anywhere; }
+.k.shadow, .k.cutover, .k.budget, .k.hold, .k.chaos { color: var(--signal); }
+.k.commit, .k.promote { color: var(--ok); }
+.k.refused, .k.rollback, .k.error { color: var(--bad); }
+.log .empty { display: block; padding: 14px 20px; border: 0; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (max-width: 640px) {
+  .readouts { grid-template-columns: 1fr 1fr; } .actions { flex-direction: row; grid-column: 1 / -1; }
+  .stats { grid-template-columns: 1fr 1fr; } .attr { grid-template-columns: 1fr; } .legend { grid-template-columns: 1fr 1fr; }
+  .hero-num .n { font-size: 48px; } .log > div { grid-template-columns: 64px minmax(0, 1fr); } .log .k { display: none; }
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>BATON</h1>
-  <span class="sub">live driver upgrades on QNX 8.0</span>
-  <span class="demo" id="demo">SIMULATED DATA (UI preview)</span>
-  <span class="conn" id="conn">connecting...</span>
+<header class="bar">
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x=".5" y=".5" width="21" height="21" rx="5" fill="none" stroke="#3a3a3f"/><path d="M6 15.5 L16 6.5" stroke="#ededed" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="6.5" r="2.4" fill="#f2a63b"/></svg>
+    BATON
+  </div>
+  <div class="crumbs">
+    <span class="chip">QNX 8.0</span><span class="chip">aarch64le</span>
+    <span class="chip demo" id="demo">SIMULATED DATA</span>
+  </div>
+  <div class="spacer"></div>
+  <a class="navlink" href="/site">About Baton</a>
+  <div class="conn" id="conn"><span class="dot"></span><span id="conntext">connecting</span></div>
 </header>
-<main>
-  <section class="panel stage">
-    <h2>Plant: cart-pole on /dev/imu0 + /dev/motor0</h2>
-    <canvas id="cv"></canvas>
-    <div class="controls">
-      <button id="nudge">Nudge</button>
-      <button id="reset">Reset</button>
-      <div class="force">force <div class="bar"><i id="fbar"></i></div><span id="fval">0.0 N</span></div>
-    </div>
-  </section>
 
-  <div class="side">
-    <section class="panel">
-      <h2>Control loop (never restarted)</h2>
-      <div class="big"><span class="n" id="late">0</span><span class="of" id="of">late cycles</span></div>
-      <div class="kv"><span>cycles <b id="cycles">0</b></span><span>I/O errors <b id="errors">0</b></span><span>upgrades <b id="ups">0</b></span></div>
+<main>
+  <div class="col">
+    <section class="panel stage" aria-label="Plant">
+      <div class="ph"><h2>Plant</h2><span class="tag">cart-pole · /dev/imu0 → balance → /dev/motor0</span></div>
+      <canvas id="cv" aria-label="Pendulum on a cart, drawn live from target telemetry"></canvas>
+      <div class="readouts">
+        <div class="ro"><div class="label">Pole angle</div><div class="v" id="ang">0.00<small>°</small></div></div>
+        <div class="ro"><div class="label">Cart</div><div class="v" id="cart">0.000<small>m</small></div></div>
+        <div class="ro"><div class="label">Motor force</div><div class="v" id="fval">0.0<small>N</small></div><div class="fbar"><i id="fbar"></i></div></div>
+        <div class="actions"><button id="nudge" title="Push the pole (N)">Nudge</button><button id="reset" title="Reset the plant (R)">Reset</button></div>
+      </div>
     </section>
 
-    <section class="panel">
-      <h2>Current upgrade</h2>
-      <div class="steps">
-        <div class="step" data-s="spawn">SPAWN</div>
-        <div class="step" data-s="shadow">SHADOW</div>
-        <div class="step" data-s="cutover">CUTOVER</div>
-        <div class="step" data-s="watch">WATCH</div>
-        <div class="step" data-s="result" id="result">RESULT</div>
+    <section class="panel" aria-label="Late cycles">
+      <div class="ph"><h2>Late cycles, by cause</h2><span class="tag">last 2 minutes</span></div>
+      <div class="attr">
+        <div class="cell h"><div class="label">During a handoff</div><div class="val" id="a-handoff">0</div><div class="sub" id="a-handoff-sub">clients held while a build hands over</div></div>
+        <div class="cell u"><div class="label">Rest of an upgrade</div><div class="val" id="a-upgrade">0</div><div class="sub" id="a-upgrade-sub">shadow and watch</div></div>
+        <div class="cell b"><div class="label">No upgrade running</div><div class="val" id="a-base">0</div><div class="sub" id="a-base-sub">the target's own baseline</div></div>
       </div>
-      <div class="verdict" id="verdict">no upgrade yet</div>
-      <div class="holdbox" id="hold">
-        <div class="title">clients held <b id="holdus">0</b> during the last handoff</div>
-        <div class="bar" id="holdbar"></div>
+      <div class="chart"><canvas id="lc" aria-label="Late cycles per second, upgrade windows shaded"></canvas></div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="panel" aria-label="Control loop">
+      <div class="ph"><h2>Control loop</h2><span class="tag">one process, never restarted</span></div>
+      <div class="hero-num"><span class="n" id="cycles">0</span><span class="u">cycles</span></div>
+      <div class="stats">
+        <div><span class="label">Late</span><b id="late">0</b></div>
+        <div><span class="label">I/O errors</span><b id="errors" class="ok">0</b></div>
+        <div><span class="label">Committed</span><b id="ups">0</b></div>
+        <div><span class="label">On time</span><b id="ontime">—</b></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Current upgrade">
+      <div class="ph"><h2>Current upgrade</h2><span class="tag" id="pushid">idle</span></div>
+      <div class="pipe" id="pipe">
+        <div class="node" data-s="spawn"><span class="pin"></span><span class="nm">SPAWN</span></div>
+        <div class="node" data-s="shadow"><span class="pin"></span><span class="nm">SHADOW</span></div>
+        <div class="node" data-s="cutover"><span class="pin"></span><span class="nm">HANDOFF</span></div>
+        <div class="node" data-s="watch"><span class="pin"></span><span class="nm">WATCH</span></div>
+        <div class="node" data-s="result"><span class="pin"></span><span class="nm" id="result">RESULT</span></div>
+      </div>
+      <div class="verdict"><span class="stamp" id="stamp">IDLE</span><span class="vtext" id="verdict">No upgrade yet. Run a scenario on the target.</span></div>
+      <div class="hold" id="hold">
+        <div class="top"><span class="label">Clients held, last handoff</span><b id="holdus">0</b></div>
+        <div class="segs" id="holdbar"></div>
         <div class="legend" id="holdleg"></div>
       </div>
     </section>
 
-    <section class="panel">
-      <h2>Drivers</h2>
-      <table id="drivers"><tr><td class="empty">waiting for batond...</td></tr></table>
+    <section class="panel" aria-label="Drivers">
+      <div class="ph"><h2>Drivers</h2><span class="tag">from batond</span></div>
+      <div class="drv" id="drivers"><div class="empty">Waiting for batond…</div></div>
     </section>
   </div>
 
-  <section class="panel wide">
-    <h2>Late cycles: where they come from</h2>
-    <div class="attr">
-      <div class="cell"><div class="lbl"><i class="sw handoff"></i>during a handoff</div><div class="val" id="a-handoff">0</div><div class="sub" id="a-handoff-sub">clients held while a build hands over</div></div>
-      <div class="cell"><div class="lbl"><i class="sw upgrade"></i>rest of an upgrade</div><div class="val" id="a-upgrade">0</div><div class="sub" id="a-upgrade-sub">shadow and watch, old build serving</div></div>
-      <div class="cell"><div class="lbl"><i class="sw base"></i>no upgrade running</div><div class="val" id="a-base">0</div><div class="sub" id="a-base-sub">the target's own baseline</div></div>
-    </div>
-    <div class="chart"><canvas id="lc"></canvas></div>
-  </section>
-
-  <section class="panel wide" id="chaos" style="display:none">
-    <h2>Chaos matrix: one fault per upgrade, at every step</h2>
-    <div class="msum" id="msum"></div>
+  <section class="panel wide" id="chaos" style="display:none" aria-label="Chaos matrix">
+    <div class="ph"><h2>Chaos matrix</h2><span class="tag">one injected fault per upgrade, at every protocol step</span></div>
+    <div class="msum"><b id="mcount">0 / 0</b><span id="msum">cells pass</span></div>
     <div class="matrix" id="matrix"></div>
   </section>
 
-  <section class="panel timeline">
-    <h2>Timeline (batond audit log)</h2>
-    <div class="log" id="log"><div class="empty">no events yet</div></div>
+  <section class="panel wide" aria-label="Timeline">
+    <div class="ph"><h2>Timeline</h2><span class="tag">batond audit log</span></div>
+    <div class="log" id="log"><div class="empty">No events yet.</div></div>
   </section>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat("en-US");
 const cv = $("cv"), ctx = cv.getContext("2d");
-let pose = { x: 0, th: 0, f: 0, fallen: 0 };
-let committed = 0, firstEvent = true;
+let pose = { x: 0, th: 0, f: 0, fallen: 0 }, trail = [];
+let committed = 0, firstEvent = true, flash = 0, flashColor = "#f2a63b";
+const C = { text: "#ededed", dim: "#9b9ba1", faint: "#82828a", line: "#2a2a2d", strong: "#3a3a3f", signal: "#f2a63b", ok: "#3fd68a", bad: "#ff5a4e", mono: '"Geist Mono", ui-monospace, Menlo, monospace' };
 
-function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-
+/* ---------------------------------------------------- plant drawing */
 function draw() {
   const dpr = window.devicePixelRatio || 1;
   const w = cv.clientWidth, h = cv.clientHeight;
-  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const span = 2.8, scale = w / span, ground = h - 46, cx = w / 2;
-  ctx.strokeStyle = css("--line"); ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(cx - 1.2 * scale, ground); ctx.lineTo(cx + 1.2 * scale, ground); ctx.stroke();
-  ctx.fillStyle = css("--faint");
-  for (const s of [-1.2, 1.2]) ctx.fillRect(cx + s * scale - 2, ground - 12, 4, 12);
-  const cartX = cx + pose.x * scale;
-  ctx.fillStyle = "#1e2630"; ctx.strokeStyle = "#3a4654"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.roundRect(cartX - 34, ground - 30, 68, 26, 5); ctx.fill(); ctx.stroke();
-  const L = Math.min(1.0 * scale, ground - 30 - 24);
-  const tipX = cartX + L * Math.sin(pose.th), tipY = ground - 30 - L * Math.cos(pose.th);
-  ctx.strokeStyle = pose.fallen ? css("--bad") : css("--ok"); ctx.lineWidth = 6; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(cartX, ground - 30); ctx.lineTo(tipX, tipY); ctx.stroke();
-  ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(tipX, tipY, 9, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = css("--dim"); ctx.font = "12px " + css("--mono");
-  ctx.fillText(`angle ${(pose.th * 180 / Math.PI).toFixed(2)}°   cart ${pose.x.toFixed(3)} m`, 12, 20);
-  if (pose.fallen) { ctx.fillStyle = css("--bad"); ctx.fillText("PENDULUM DOWN", 12, 38); }
+  const span = 2.9, scale = w / span, ground = h - 54, cx = w / 2;
+
+  // grid
+  ctx.strokeStyle = "#18181b"; ctx.lineWidth = 1;
+  for (let gx = cx % 40; gx < w; gx += 40) { ctx.beginPath(); ctx.moveTo(gx + .5, 0); ctx.lineTo(gx + .5, ground); ctx.stroke(); }
+  for (let gy = ground % 40; gy < ground; gy += 40) { ctx.beginPath(); ctx.moveTo(0, gy + .5); ctx.lineTo(w, gy + .5); ctx.stroke(); }
+
+  // rail with ticks
+  ctx.strokeStyle = C.strong; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx - 1.2 * scale, ground + .5); ctx.lineTo(cx + 1.2 * scale, ground + .5); ctx.stroke();
+  ctx.fillStyle = C.faint; ctx.font = "10px " + C.mono; ctx.textAlign = "center";
+  for (let m = -1.2; m <= 1.21; m += 0.2) {
+    const tx = cx + m * scale, major = Math.abs(Math.round(m * 10) % 6) === 0;
+    ctx.fillStyle = major ? C.dim : C.strong;
+    ctx.fillRect(Math.round(tx), ground + 1, 1, major ? 8 : 4);
+    if (major) { ctx.fillStyle = C.faint; ctx.fillText(m.toFixed(1), tx, ground + 22); }
+  }
+  ctx.textAlign = "left";
+
+  const cartX = cx + pose.x * scale, pivotY = ground - 30;
+  const L = Math.min(1.0 * scale, pivotY - 30);
+  const tipX = cartX + L * Math.sin(pose.th), tipY = pivotY - L * Math.cos(pose.th);
+
+  // vertical reference + angle arc
+  ctx.setLineDash([3, 4]); ctx.strokeStyle = C.strong;
+  ctx.beginPath(); ctx.moveTo(cartX + .5, pivotY); ctx.lineTo(cartX + .5, pivotY - L - 14); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = C.signal; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(cartX, pivotY, 46, -Math.PI / 2, -Math.PI / 2 + pose.th, pose.th < 0); ctx.stroke();
+
+  // tip trail
+  trail.push([tipX, tipY]); if (trail.length > 40) trail.shift();
+  for (let i = 1; i < trail.length; i++) {
+    ctx.strokeStyle = `rgba(237,237,237,${(i / trail.length) * 0.25})`; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(trail[i - 1][0], trail[i - 1][1]); ctx.lineTo(trail[i][0], trail[i][1]); ctx.stroke();
+  }
+
+  // cart
+  ctx.fillStyle = "#1b1b1e"; ctx.strokeStyle = C.strong; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(cartX - 38, ground - 34, 76, 30, 5); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = C.strong;
+  for (const wx of [-22, 22]) { ctx.beginPath(); ctx.arc(cartX + wx, ground - 3, 4, 0, Math.PI * 2); ctx.fill(); }
+
+  // force vector
+  const fpx = Math.max(-80, Math.min(80, pose.f * 4));
+  if (Math.abs(fpx) > 2) {
+    const y = ground - 19, x0 = cartX + Math.sign(fpx) * 42;
+    ctx.strokeStyle = C.dim; ctx.fillStyle = C.dim; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x0 + fpx, y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x0 + fpx, y); ctx.lineTo(x0 + fpx - Math.sign(fpx) * 6, y - 4); ctx.lineTo(x0 + fpx - Math.sign(fpx) * 6, y + 4); ctx.fill();
+  }
+
+  // pole
+  const poleCol = pose.fallen ? C.bad : C.text;
+  ctx.strokeStyle = poleCol; ctx.lineWidth = 5; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cartX, pivotY); ctx.lineTo(tipX, tipY); ctx.stroke();
+  ctx.fillStyle = poleCol; ctx.beginPath(); ctx.arc(tipX, tipY, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = C.signal; ctx.beginPath(); ctx.arc(cartX, pivotY, 4, 0, Math.PI * 2); ctx.fill();
+
+  // handoff flash: a ring at the pivot
+  if (flash > 0) {
+    const r = 18 + (1 - flash) * 70;
+    ctx.strokeStyle = flashColor; ctx.globalAlpha = flash; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cartX, pivotY, r, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+    flash = Math.max(0, flash - 0.025);
+  }
+
+  if (pose.fallen) {
+    ctx.fillStyle = C.bad; ctx.font = "600 12px " + C.mono;
+    ctx.fillText("POLE DOWN", 14, 22);
+  }
   requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
 
+/* ---------------------------------------------------- upgrade pipeline */
+const STAMP = { now: "now", ok: "ok", bad: "bad", warn: "warn" };
 function setStep(name, cls) {
   const order = ["spawn", "shadow", "cutover", "watch", "result"];
   const idx = order.indexOf(name);
-  document.querySelectorAll(".step").forEach((el, i) => {
-    el.className = "step" + (i < idx ? " done" : i === idx ? " " + (cls || "now") : "");
+  document.querySelectorAll(".node").forEach((el, i) => {
+    el.className = "node" + (i < idx ? " done" : i === idx ? " " + (cls || "now") : "");
   });
 }
+function setStamp(text, cls) { const s = $("stamp"); s.textContent = text; s.className = "stamp " + (STAMP[cls] || ""); }
 
-/* ---------------------------------------------- late-cycle attribution */
+/* ---------------------------------------------------- late-cycle attribution */
 // Upgrade windows (spawn .. result) and handoff windows (around each hold)
 // come from batond; late cycles from balance's own counter. A late cycle is
 // attributed once its window is known: deltas wait 600 ms before they count.
 const now = () => performance.now();
-let pushOpen = null;                 // { id, t0 }
-const pushes = [];                   // { t0, t1 }
-const handoffs = [];                 // { t, a, b }
-let pendingLate = [];                // { t, d }
-const lateBins = new Map();          // second -> { handoff, upgrade, base }
+let pushOpen = null;
+const pushes = [], handoffs = [];
+let pendingLate = [];
+const lateBins = new Map();
 const attr = { handoff: 0, upgrade: 0, base: 0 };
 let lastMisses = null, nHandoffs = 0, upgradeMs = 0, baseMs = 0, lastTick = now();
 
-function endPush(t) {
-  if (pushOpen) { pushes.push({ t0: pushOpen.t0, t1: t }); pushOpen = null; }
-}
-function addHandoff(t, holdUs) {
-  nHandoffs++;
-  handoffs.push({ t, a: t - holdUs / 1000 - 120, b: t + 200 });
-}
+function endPush(t) { if (pushOpen) { pushes.push({ t0: pushOpen.t0, t1: t }); pushOpen = null; } }
+function addHandoff(t, holdUs) { nHandoffs++; handoffs.push({ t, a: t - holdUs / 1000 - 120, b: t + 200 }); }
 function classify(t) {
   for (const h of handoffs) if (t >= h.a && t <= h.b) return "handoff";
   if (pushOpen && t >= pushOpen.t0) return "upgrade";
@@ -238,9 +378,7 @@ function classify(t) {
   return "base";
 }
 function settleLate() {
-  const t = now();
-  // time spent in each state, for rates
-  const dt = t - lastTick; lastTick = t;
+  const t = now(), dt = t - lastTick; lastTick = t;
   if (pushOpen) upgradeMs += dt; else baseMs += dt;
   const keep = [];
   for (const x of pendingLate) {
@@ -252,12 +390,12 @@ function settleLate() {
     bin[c] += x.d; lateBins.set(sec, bin);
   }
   pendingLate = keep;
-  $("a-handoff").textContent = attr.handoff.toLocaleString();
-  $("a-handoff-sub").textContent = nHandoffs ? `${nHandoffs} handoff${nHandoffs === 1 ? "" : "s"}, ${(attr.handoff / nHandoffs).toFixed(1)} per handoff` : "clients held while a build hands over";
-  $("a-upgrade").textContent = attr.upgrade.toLocaleString();
-  $("a-upgrade-sub").textContent = `${(upgradeMs / 1000).toFixed(0)} s of upgrades, ${(attr.upgrade / Math.max(1, upgradeMs / 60000)).toFixed(1)} per min`;
-  $("a-base").textContent = attr.base.toLocaleString();
-  $("a-base-sub").textContent = `${(baseMs / 1000).toFixed(0)} s idle, ${(attr.base / Math.max(1, baseMs / 60000)).toFixed(1)} per min`;
+  $("a-handoff").textContent = fmt.format(attr.handoff);
+  $("a-handoff-sub").textContent = nHandoffs ? `${nHandoffs} handoff${nHandoffs === 1 ? "" : "s"} · ${(attr.handoff / nHandoffs).toFixed(1)} per handoff` : "clients held while a build hands over";
+  $("a-upgrade").textContent = fmt.format(attr.upgrade);
+  $("a-upgrade-sub").textContent = `${(upgradeMs / 1000).toFixed(0)} s of upgrades · ${(attr.upgrade / Math.max(1, upgradeMs / 60000)).toFixed(1)}/min`;
+  $("a-base").textContent = fmt.format(attr.base);
+  $("a-base-sub").textContent = `${(baseMs / 1000).toFixed(0)} s idle · ${(attr.base / Math.max(1, baseMs / 60000)).toFixed(1)}/min`;
   while (handoffs.length > 400) handoffs.shift();
   while (pushes.length > 400) pushes.shift();
 }
@@ -270,38 +408,41 @@ function drawLate() {
   if (lc.width !== w * dpr || lc.height !== h * dpr) { lc.width = w * dpr; lc.height = h * dpr; }
   lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   lctx.clearRect(0, 0, w, h);
-  const span = 120, t1 = now(), t0 = t1 - span * 1000, padB = 16;
+  const span = 120, t1 = now(), t0 = t1 - span * 1000, padB = 18;
   const x = (t) => (t - t0) / (span * 1000) * w;
-  // upgrade bands
-  lctx.fillStyle = "rgba(108,182,255,.08)";
+  // baseline + quarter guides
+  lctx.strokeStyle = C.line; lctx.lineWidth = 1;
+  for (const q of [0.25, 0.5, 0.75]) { lctx.beginPath(); lctx.moveTo(q * w + .5, 0); lctx.lineTo(q * w + .5, h - padB); lctx.stroke(); }
+  lctx.beginPath(); lctx.moveTo(0, h - padB + .5); lctx.lineTo(w, h - padB + .5); lctx.stroke();
+  // upgrade windows
   for (const p of pushes.concat(pushOpen ? [{ t0: pushOpen.t0, t1 }] : [])) {
     if (p.t1 < t0) continue;
-    lctx.fillRect(x(Math.max(p.t0, t0)), 0, Math.max(2, x(p.t1) - x(Math.max(p.t0, t0))), h - padB);
+    const a = x(Math.max(p.t0, t0)), b = x(p.t1);
+    lctx.fillStyle = "rgba(155,155,161,.07)"; lctx.fillRect(a, 0, Math.max(2, b - a), h - padB);
+    lctx.fillStyle = C.strong; lctx.fillRect(a, 0, Math.max(2, b - a), 2);
   }
-  // bars
   let max = 4;
   const s0 = Math.floor(t0 / 1000), s1 = Math.floor(t1 / 1000);
   for (let s = s0; s <= s1; s++) { const b = lateBins.get(s); if (b) max = Math.max(max, b.handoff + b.upgrade + b.base); }
-  const bw = Math.max(2, w / span - 2), H = h - padB - 6;
+  const bw = Math.max(2, w / span - 2), H = h - padB - 8;
   for (let s = s0; s <= s1; s++) {
     const b = lateBins.get(s); if (!b) continue;
     let y = h - padB;
-    for (const [k, col] of [["base", "#4a5563"], ["upgrade", css("--info")], ["handoff", css("--violet")]]) {
+    for (const [k, col] of [["base", "#4a4a50"], ["upgrade", C.dim], ["handoff", C.signal]]) {
       if (!b[k]) continue;
       const bh = Math.max(2, b[k] / max * H);
       lctx.fillStyle = col; lctx.fillRect(x(s * 1000), y - bh, bw, bh); y -= bh;
     }
   }
-  // handoff markers
-  lctx.strokeStyle = css("--violet"); lctx.lineWidth = 1;
+  lctx.strokeStyle = C.signal; lctx.lineWidth = 1;
   for (const hh of handoffs) {
     if (hh.t < t0) continue;
     lctx.beginPath(); lctx.moveTo(x(hh.t) + .5, 0); lctx.lineTo(x(hh.t) + .5, h - padB); lctx.stroke();
+    lctx.fillStyle = C.signal; lctx.beginPath(); lctx.arc(x(hh.t) + .5, 4, 2.5, 0, Math.PI * 2); lctx.fill();
   }
-  lctx.fillStyle = css("--faint"); lctx.font = "10px " + css("--mono");
-  lctx.fillText(`${span} s ago`, 0, h - 3);
-  lctx.fillText("now", w - 22, h - 3);
-  lctx.fillText(`max ${max}/s`, w / 2 - 20, h - 3);
+  lctx.fillStyle = C.faint; lctx.font = "10px " + C.mono;
+  lctx.fillText("−120 s", 0, h - 4); lctx.fillText("−60 s", w / 2 - 14, h - 4);
+  lctx.textAlign = "right"; lctx.fillText("now", w, h - 4); lctx.textAlign = "left"; lctx.fillText(`max ${max}/s`, 4, 12);
   for (const k of [...lateBins.keys()]) if (k < s0 - 5) lateBins.delete(k);
   requestAnimationFrame(drawLate);
 }
@@ -309,42 +450,48 @@ requestAnimationFrame(drawLate);
 
 function onHandoff(d) {
   addHandoff(now(), d.hold_us || 0);
+  flash = 1; flashColor = C.signal;
   if (d.what !== "cutover") return;
-  const parts = [["snapshot", d.snap_us, "snap"], ["state transfer", d.state_us, "state"],
-                 ["detach", d.detach_us, "detach"], ["re-bind", d.rebind_us, "rebind"]];
+  const parts = [["snapshot", d.snap_us, "c1"], ["state transfer", d.state_us, "c2"],
+                 ["detach", d.detach_us, "c3"], ["re-bind", d.rebind_us, "c4"]];
   const total = Math.max(1, d.hold_us);
   $("hold").style.display = "block";
-  $("holdus").textContent = (d.hold_us / 1000).toFixed(2) + " ms";
-  $("holdbar").innerHTML = parts.map(([n, v, c]) => `<i class="seg-${c}" style="width:${(v / total * 100).toFixed(1)}%" title="${n} ${v} us"></i>`).join("");
-  $("holdleg").innerHTML = parts.map(([n, v, c]) => `<span><i class="sw seg-${c}"></i> ${n} <b>${v} us</b></span>`).join("");
+  $("holdus").textContent = d.hold_us >= 1000 ? (d.hold_us / 1000).toFixed(2) + " ms" : d.hold_us + " µs";
+  $("holdbar").innerHTML = parts.map(([n, v, c]) => `<i class="${c}" style="width:${Math.max(1, v / total * 100).toFixed(1)}%" title="${n} ${v} µs"></i>`).join("");
+  $("holdleg").innerHTML = parts.map(([n, v, c]) => `<div><i class="sw ${c}"></i>${n}<b>${fmt.format(v)} µs</b></div>`).join("");
 }
 
-/* ----------------------------------------------------------- chaos */
+/* ---------------------------------------------------- chaos */
 const cells = new Map();
 function onChaos(text) {
-  if (text === "matrix start") { cells.clear(); }
+  if (text === "matrix start") cells.clear();
   const kv = {};
   for (const m of text.matchAll(/(\w+)=(\S+)/g)) kv[m[1]] = m[2];
+  const fresh = kv.cell && !cells.has(kv.cell);
   if (kv.cell) cells.set(kv.cell, kv);
   $("chaos").style.display = "block";
   const all = [...cells.values()];
   const pass = all.filter((c) => c.verdict === "PASS").length;
-  $("msum").textContent = all.length ? `${pass} of ${all.length} cells pass` + (text.startsWith("matrix done") ? "  (done)" : "  (running)") : "starting...";
+  $("mcount").textContent = `${pass} / ${all.length}`;
+  $("msum").textContent = all.length ? "cells pass" + (text.startsWith("matrix done") ? " · done" : " · running") : "starting";
+  if (!kv.cell && !text.startsWith("matrix")) return;
   $("matrix").innerHTML = "";
   for (const c of all) {
     const el = document.createElement("div");
     const ok = c.verdict === "PASS";
-    el.className = "mcell " + (ok ? "pass" : "fail");
+    el.className = "mc" + (ok ? "" : " fail");
+    if (!fresh || c !== kv) el.style.animation = "none";
     el.innerHTML = `<span class="v"></span><div class="n"></div><div class="r"></div><div class="r"></div>`;
     el.children[0].textContent = ok ? "PASS" : "FAIL";
     el.children[1].textContent = c.cell;
-    el.children[2].textContent = `${c.got} -> ${c.owner}`;
-    el.children[3].textContent = `${c.errors} errors, ${c.late} late`;
+    el.children[2].textContent = `${c.got} → ${c.owner}`;
+    el.children[3].textContent = `${c.errors} errors · ${c.late} late`;
     if (!ok) el.title = c.verdict;
     $("matrix").appendChild(el);
   }
 }
 
+/* ---------------------------------------------------- events */
 function onEvent(e) {
   if (e.kind === "chaos") onChaos(e.text);
   const t = now();
@@ -355,51 +502,66 @@ function onEvent(e) {
     if (e.kind === "rollback" && /resumed/.test(e.text)) addHandoff(t, 0);
     endPush(t);
   } else if (e.kind === "promote" && e.text.startsWith("promoted")) addHandoff(t, 0);
+
   const log = $("log");
   if (firstEvent) { log.innerHTML = ""; firstEvent = false; }
   const row = document.createElement("div");
-  row.innerHTML = `<span class="t">${(e.t / 1000).toFixed(3)}</span><span class="k ${e.kind}">${e.kind}</span><span></span>`;
-  row.lastChild.textContent = (e.push ? `#${e.push} ` : "") + e.text;
+  row.innerHTML = `<span class="t"></span><span class="k ${e.kind}"></span><span class="x"></span>`;
+  row.children[0].textContent = (e.t / 1000).toFixed(3);
+  row.children[1].textContent = e.kind;
+  row.children[2].textContent = (e.push ? `#${e.push}  ` : "") + e.text;
   log.prepend(row);
   while (log.children.length > 300) log.lastChild.remove();
 
   const v = $("verdict");
+  if (e.push) $("pushid").textContent = `push #${e.push}`;
   switch (e.kind) {
-    case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; v.textContent = e.text; break;
-    case "shadow": setStep("shadow"); v.textContent = e.text; break;
-    case "cutover": setStep(e.text.startsWith("watching") ? "watch" : "cutover"); v.textContent = e.text; break;
-    case "budget": setStep("watch", "warn"); v.textContent = e.text; break;
-    case "commit": $("result").textContent = "COMMITTED"; setStep("result", "ok"); v.textContent = e.text; $("ups").textContent = ++committed; break;
-    case "refused": $("result").textContent = /kept serving/.test(e.text) ? "FAILED SAFE" : "REFUSED"; setStep("result", "bad"); v.textContent = e.text; break;
-    case "promote": setStep("cutover", "ok"); v.textContent = e.text; break;
-    case "rollback": $("result").textContent = "ROLLED BACK"; setStep("result", "warn"); v.textContent = e.text; break;
-    case "error": $("result").textContent = "FAILED"; setStep("result", "bad"); v.textContent = e.text; break;
+    case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; setStamp("SPAWN", "now"); v.textContent = e.text; break;
+    case "shadow": setStep("shadow"); setStamp("SHADOW", "now"); v.textContent = e.text; break;
+    case "cutover": { const w = e.text.startsWith("watching"); setStep(w ? "watch" : "cutover"); setStamp(w ? "WATCH" : "HANDOFF", "now"); v.textContent = e.text; break; }
+    case "budget": setStep("watch", "warn"); setStamp("BUDGET", "warn"); v.textContent = e.text; break;
+    case "commit": $("result").textContent = "COMMIT"; setStep("result", "ok"); setStamp("COMMITTED", "ok"); v.textContent = e.text; $("ups").textContent = ++committed; flash = 1; flashColor = C.ok; break;
+    case "refused": { const fs = /kept serving/.test(e.text); $("result").textContent = fs ? "SAFE" : "REFUSED"; setStep("result", "bad"); setStamp(fs ? "FAILED SAFE" : "REFUSED", "bad"); v.textContent = e.text; break; }
+    case "promote": setStep("cutover", "ok"); setStamp("PROMOTED", "ok"); v.textContent = e.text; break;
+    case "rollback": $("result").textContent = "ROLLBACK"; setStep("result", "warn"); setStamp("ROLLED BACK", "bad"); v.textContent = e.text; flash = 1; flashColor = C.bad; break;
+    case "error": $("result").textContent = "FAILED"; setStep("result", "bad"); setStamp("FAILED", "bad"); v.textContent = e.text; break;
   }
 }
 
 function onRegistry(r) {
-  const t = $("drivers");
-  t.innerHTML = "";
-  const rows = (r.drivers || []).slice().sort((a, b) => a.path.localeCompare(b.path) || a.role.localeCompare(b.role));
-  if (!rows.length) { t.innerHTML = `<tr><td class="empty">no drivers registered</td></tr>`; return; }
-  for (const d of rows) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `<td></td><td></td><td></td><td><span class="role ${d.role}">${d.role}</span></td>`;
-    tr.children[0].textContent = d.path;
-    tr.children[1].textContent = d.version;
-    tr.children[2].textContent = "pid " + d.pid;
-    t.appendChild(tr);
+  const box = $("drivers");
+  box.innerHTML = "";
+  const rows = (r.drivers || []);
+  if (!rows.length) { box.innerHTML = `<div class="empty">No drivers registered.</div>`; return; }
+  const order = { owner: 0, incoming: 1, standby: 2, relay: 3 };
+  const byPath = new Map();
+  for (const d of rows) { if (!byPath.has(d.path)) byPath.set(d.path, []); byPath.get(d.path).push(d); }
+  for (const [path, list] of [...byPath].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const el = document.createElement("div");
+    el.className = "path";
+    el.innerHTML = `<div class="p"></div><div class="builds"></div>`;
+    el.firstChild.textContent = path;
+    for (const d of list.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))) {
+      const b = document.createElement("div");
+      b.className = "build " + d.role;
+      b.innerHTML = `<span class="role ${d.role}"></span><span class="ver"></span><span class="pid"></span>`;
+      b.children[0].textContent = d.role;
+      b.children[1].textContent = d.version;
+      b.children[2].textContent = "pid " + d.pid;
+      el.lastChild.appendChild(b);
+    }
+    box.appendChild(el);
   }
 }
 
 function onBalance(b) {
   if (lastMisses !== null && b.misses > lastMisses) pendingLate.push({ t: now(), d: b.misses - lastMisses });
   lastMisses = b.misses;
-  $("late").textContent = b.misses.toLocaleString();
-  $("late").classList.toggle("bad", b.misses > 0);
-  $("of").textContent = `late of ${b.cycles.toLocaleString()} cycles`;
-  $("cycles").textContent = b.cycles.toLocaleString();
-  $("errors").textContent = b.errors.toLocaleString();
+  $("cycles").textContent = fmt.format(b.cycles);
+  $("late").textContent = fmt.format(b.misses);
+  $("errors").textContent = fmt.format(b.errors);
+  $("errors").className = b.errors ? "bad" : "ok";
+  $("ontime").textContent = b.cycles ? (100 * (1 - b.misses / b.cycles)).toFixed(2) + "%" : "—";
 }
 
 function onPlant(p) {
@@ -408,16 +570,19 @@ function onPlant(p) {
   const bar = $("fbar");
   bar.style.left = (pct < 0 ? 50 + pct : 50) + "%";
   bar.style.width = Math.abs(pct) + "%";
-  $("fval").textContent = p.f.toFixed(1) + " N";
+  $("fval").innerHTML = `${p.f.toFixed(1)}<small>N</small>`;
+  $("ang").innerHTML = `${(p.th * 180 / Math.PI).toFixed(2)}<small>°</small>`;
+  $("cart").innerHTML = `${p.x.toFixed(3)}<small>m</small>`;
 }
 
 function connect() {
   const es = new EventSource("/events");
-  es.onopen = () => { $("conn").textContent = "live"; };
-  es.onerror = () => { $("conn").textContent = "reconnecting..."; };
+  const set = (cls, t) => { $("conn").className = "conn " + cls; $("conntext").textContent = t; };
+  es.onopen = () => set("live", "live");
+  es.onerror = () => set("down", "reconnecting");
   es.onmessage = (m) => {
     const d = JSON.parse(m.data);
-    if (d.src === "dashboard") { $("demo").style.display = d.demo ? "inline-block" : "none"; $("demo").classList.toggle("on", d.demo); }
+    if (d.src === "dashboard") $("demo").style.display = d.demo ? "inline-block" : "none";
     else if (d.src === "plant") onPlant(d);
     else if (d.src === "balance") onBalance(d);
     else if (d.type === "event") onEvent(d);
@@ -428,6 +593,11 @@ function connect() {
 connect();
 $("nudge").onclick = () => fetch("/nudge", { method: "POST" });
 $("reset").onclick = () => fetch("/reset", { method: "POST" });
+addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea") || e.metaKey || e.ctrlKey) return;
+  if (e.key === "n") $("nudge").click();
+  if (e.key === "r") $("reset").click();
+});
 </script>
 </body>
 </html>

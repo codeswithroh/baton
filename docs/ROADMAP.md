@@ -7,6 +7,10 @@ filled from Dec 10. One day of work per section below; a daily agent takes
 the first section not marked `DONE`, finishes it, verifies it on the QNX VM,
 marks it `DONE`, and writes what it did to `docs/DAILY-LOG.md`.
 
+All UI follows `.tastemaker/style-lock.md` (graphite instrument look, rebuilt
+Dec 4): the console is `host/dashboard/index.html`, the landing page is
+`host/site/index.html` (served at `/site`). New panels reuse its tokens.
+
 The bar for every feature: it works on real QNX 8.0 in the VM, it is visible
 in the dashboard or the CLI, it has a host test where the logic is portable,
 and it would make a judge say "I didn't expect that".
@@ -41,6 +45,11 @@ message, ring unmap inside the hold), not only by moving work out of it.
    send, detach, adopt) and cut it. Show the breakdown in `baton push` output.
 
 ## Day 2 (Dec 5): Enterprise trust — TODO
+
+0. **Investigate first:** during the UI check on Dec 4 the balance loop's I/O
+   error count went from 12 to 13 while running good, bad and slow once each
+   (same balance process that ran the chaos matrix). Find which step produced
+   it and fix it; the claim is 0 client errors.
 
 1. **Signed builds.** `baton sign` (host or target) signs a driver binary
    with Ed25519 (libcrypto from the SDP). batond refuses any push whose

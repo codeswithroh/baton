@@ -69,8 +69,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            with open(os.path.join(HERE, "index.html"), "rb") as f:
+        page = {"/": "index.html", "/index.html": "index.html",
+                "/site": "../site/index.html", "/site/": "../site/index.html"}.get(self.path)
+        if page:
+            with open(os.path.join(HERE, page), "rb") as f:
                 body = f.read()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
