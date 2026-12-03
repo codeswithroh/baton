@@ -1,0 +1,375 @@
+/*
+ * Host tests for the portable half of Baton: state encoding, the shadow ring,
+ * record/replay divergence detection and the balance loop itself. Builds and
+ * runs on Linux or macOS with no QNX SDP: `make test`.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../lib/core.h"
+#include "../drivers/imu/imu.h"
+#include "../drivers/motor/motor.h"
+#include "../sim/model.h"
+
+extern const baton_driver_t imu_driver;
+extern const baton_driver_t motor_driver_v1, motor_driver_v2, motor_driver_v3,
+                            motor_driver_v4;
+
+static int failures, checks;
+
+#define CHECK(cond, ...) do {                                         \
+    checks++;                                                         \
+    if (!(cond)) {                                                    \
+        failures++;                                                   \
+        printf("  FAIL %s:%d: ", __FILE__, __LINE__);                 \
+        printf(__VA_ARGS__);                                          \
+        printf("\n");                                                 \
+    }                                                                 \
+} while (0)
+
+/* ------------------------------------------------------ simulated rig */
+
+/* One register file holds both devices, like a board's MMIO window. */
+#define IMU_BASE   0x00
+#define MOTOR_BASE 0x40
+static uint32_t regfile[0x80 / 4];
+
+typedef struct rig {
+    cartpole_t pole;
+    baton_dev_t imu_dev, motor_dev;
+    const baton_driver_t *motor;
+    void *imu_state, *motor_state;
+    void *imu_ocb, *motor_ocb;
+    baton_ring_t *ring;          /* motor records, when shadowing */
+    uint64_t seq;
+    uint32_t imu_seq;
+} rig_t;
+
+static void plant_publish(rig_t *r)
+{
+    uint32_t *imu = &regfile[IMU_BASE / 4];
+    imu[IMU_REG_SEQ / 4] = ++r->imu_seq * 2 - 1;     /* odd: updating */
+    imu[IMU_REG_ANGLE / 4] = (uint32_t)(int32_t)lrint(r->pole.th * 1e6);
+    imu[IMU_REG_ANGVEL / 4] = (uint32_t)(int32_t)lrint(r->pole.thd * 1e6);
+    imu[IMU_REG_POS / 4] = (uint32_t)(int32_t)lrint(r->pole.x * 1e6);
+    imu[IMU_REG_VEL / 4] = (uint32_t)(int32_t)lrint(r->pole.xd * 1e6);
+    imu[IMU_REG_SEQ / 4] = r->imu_seq * 2;           /* even: stable */
+    imu[IMU_REG_STATUS / 4] = 1;
+}
+
+static double plant_force(void)
+{
+    uint32_t *mot = &regfile[MOTOR_BASE / 4];
+    if (!(mot[MOTOR_REG_CTRL / 4] & 1))
+        return 0;
+    return (int32_t)mot[MOTOR_REG_FORCE / 4] / 1000.0;
+}
+
+static void motor_record(rig_t *r, baton_rec_t *rec)
+{
+    rec->seq = r->seq++;
+    if (r->ring)
+        baton_ring_push(r->ring, rec);
+}
+
+static void rig_init(rig_t *r, const baton_driver_t *motor, double th0, baton_ring_t *ring)
+{
+    memset(r, 0, sizeof *r);
+    memset(regfile, 0, sizeof regfile);
+    r->pole.th = th0;
+    r->motor = motor;
+    r->ring = ring;
+    baton_dev_init_live(&r->imu_dev, &regfile[IMU_BASE / 4], IMU_REG_SPAN);
+    baton_dev_init_live(&r->motor_dev, &regfile[MOTOR_BASE / 4], MOTOR_REG_SPAN);
+    r->imu_state = calloc(1, imu_driver.state_size);
+    r->imu_ocb = calloc(1, imu_driver.ocb_size);
+    r->motor_state = calloc(1, motor->state_size);
+    r->motor_ocb = calloc(1, motor->ocb_size);
+    motor->init(r->motor_state, &r->motor_dev);
+    imu_driver.open(r->imu_state, r->imu_ocb, &r->imu_dev);
+    plant_publish(r);
+
+    baton_rec_t rec;
+    baton_run_open(motor, r->motor_state, r->motor_ocb, &r->motor_dev, 7, &rec);
+    motor_record(r, &rec);
+    int32_t one = 1;
+    size_t out = 0;
+    baton_run_devctl(motor, r->motor_state, r->motor_ocb, &r->motor_dev, 7,
+                     DCMD_MOTOR_ENABLE, &one, sizeof one, NULL, &out, &rec);
+    motor_record(r, &rec);
+}
+
+static void rig_free(rig_t *r)
+{
+    free(r->imu_state); free(r->imu_ocb);
+    free(r->motor_state); free(r->motor_ocb);
+}
+
+/* One 1 kHz control cycle: read the IMU, run the law, command the motor. */
+static void rig_cycle(rig_t *r)
+{
+    imu_sample_t s;
+    ssize_t n = baton_run_read(&imu_driver, r->imu_state, r->imu_ocb, &r->imu_dev,
+                               1, &s, sizeof s, NULL);
+    if (n == (ssize_t)sizeof s) {
+        int32_t f = balance_law(s.pos_um, s.vel_um_s, s.angle_urad, s.angvel_urad_s);
+        baton_rec_t rec;
+        baton_run_write(r->motor, r->motor_state, r->motor_ocb, &r->motor_dev, 7,
+                        &f, sizeof f, &rec);
+        motor_record(r, &rec);
+    }
+    for (int i = 0; i < 4; i++)
+        cartpole_step(&r->pole, plant_force(), 0.00025);
+    plant_publish(r);
+}
+
+/* ---------------------------------------------------------------- tests */
+
+static void test_tlv(void)
+{
+    printf("tlv round trip\n");
+    uint8_t buf[64];
+    baton_tlv_w w = { buf, sizeof buf, 0, 0 };
+    baton_tlv_put_u32(&w, 1, 0xdeadbeef);
+    baton_tlv_put_i32(&w, 2, -42);
+    baton_tlv_put_u64(&w, 3, 0x0102030405060708ull);
+    CHECK(!w.overflow, "unexpected overflow");
+
+    baton_tlv_r r = { buf, w.len, 0 };
+    uint16_t tag, len;
+    const void *v;
+    uint32_t u; int32_t i; uint64_t q;
+    CHECK(baton_tlv_next(&r, &tag, &v, &len) == 1 && tag == 1 && !baton_tlv_u32(v, len, &u) && u == 0xdeadbeef, "u32");
+    CHECK(baton_tlv_next(&r, &tag, &v, &len) == 1 && tag == 2 && !baton_tlv_i32(v, len, &i) && i == -42, "i32");
+    CHECK(baton_tlv_next(&r, &tag, &v, &len) == 1 && tag == 3 && !baton_tlv_u64(v, len, &q) && q == 0x0102030405060708ull, "u64");
+    CHECK(baton_tlv_next(&r, &tag, &v, &len) == 0, "end");
+
+    baton_tlv_w small = { buf, 6, 0, 0 };
+    baton_tlv_put_u32(&small, 1, 1);
+    CHECK(small.overflow, "overflow not detected");
+
+    baton_tlv_r bad = { (const uint8_t *)"\x01\x00\x09\x00\x00", 5, 0 };
+    CHECK(baton_tlv_next(&bad, &tag, &v, &len) == -1, "truncated record accepted");
+}
+
+static void test_ring(void)
+{
+    printf("shadow ring\n");
+    uint32_t cap = 4;
+    baton_ring_t *r = malloc(baton_ring_bytes(cap));
+    baton_ring_init(r, cap);
+    baton_rec_t rec = { 0 }, out;
+    for (uint64_t i = 0; i < 4; i++) {
+        rec.seq = i;
+        CHECK(baton_ring_push(r, &rec) == 0, "push %llu", (unsigned long long)i);
+    }
+    CHECK(baton_ring_push(r, &rec) == -1 && atomic_load(&r->overflow), "overflow");
+    for (uint64_t i = 0; i < 4; i++)
+        CHECK(baton_ring_pop(r, &out) == 1 && out.seq == i, "pop order %llu", (unsigned long long)i);
+    CHECK(baton_ring_pop(r, &out) == 0, "empty");
+    free(r);
+}
+
+static void test_balance(void)
+{
+    printf("closed loop balances (motor 1.0.0)\n");
+    rig_t r;
+    rig_init(&r, &motor_driver_v1, 0.10, NULL);
+    double worst = 0;
+    for (int t = 0; t < 10000; t++) {
+        rig_cycle(&r);
+        if (t > 3000)
+            worst = fmax(worst, fabs(r.pole.th));
+    }
+    CHECK(!cartpole_fallen(&r.pole), "pole fell");
+    CHECK(worst < 0.01, "not settled: |th| up to %.4f rad after 3 s", worst);
+    CHECK(fabs(r.pole.x) < 0.05, "cart drifted to %.3f m", r.pole.x);
+    rig_free(&r);
+}
+
+static void test_bad_build_drops_pendulum(void)
+{
+    printf("motor 2.0.1-bad, if deployed, drops the pendulum\n");
+    rig_t r;
+    rig_init(&r, &motor_driver_v3, 0.15, NULL);
+    for (int t = 0; t < 5000; t++)
+        rig_cycle(&r);
+    CHECK(cartpole_fallen(&r.pole), "expected the pole to fall, th = %.3f", r.pole.th);
+    rig_free(&r);
+}
+
+typedef struct shadow_result {
+    uint64_t replayed, diverged, skipped, gaps;
+    char first[160];
+} shadow_result_t;
+
+/* Run the live build for `cycles` with the pendulum disturbed, snapshot it
+ * after `snap_at` cycles, and replay everything after the snapshot through
+ * `candidate`. */
+static shadow_result_t run_shadow(const baton_driver_t *live, const baton_driver_t *candidate,
+                                  int cycles, int snap_at, double th0)
+{
+    shadow_result_t res = { 0 };
+    uint32_t cap = 8192;
+    baton_ring_t *ring = malloc(baton_ring_bytes(cap));
+    baton_ring_init(ring, cap);
+
+    rig_t r;
+    rig_init(&r, live, th0, NULL);
+    uint8_t snap[BATON_STATE_MAX];
+    size_t snap_len = 0;
+
+    for (int t = 0; t < cycles; t++) {
+        if (t == snap_at) {
+            baton_tlv_w w = { snap, sizeof snap, 0, 0 };
+            baton_snapshot_begin(&w, live, r.motor_state);
+            baton_snapshot_add_ocb(&w, 7, 1234, r.motor_ocb, live->ocb_size);
+            snap_len = w.len;
+            r.ring = ring;
+            r.seq = 0;
+        }
+        rig_cycle(&r);
+        if (t == snap_at + 300)
+            r.pole.thd += 0.8;          /* someone taps the pendulum */
+        if (t == snap_at + 100) {
+            /* a client changes the limit mid-shadow */
+            int32_t lim = 18000;
+            size_t out = 0;
+            baton_rec_t rec;
+            baton_run_devctl(live, r.motor_state, r.motor_ocb, &r.motor_dev, 7,
+                             DCMD_MOTOR_SET_LIMIT, &lim, sizeof lim, NULL, &out, &rec);
+            motor_record(&r, &rec);
+            motor_stats_t st;
+            out = sizeof st;
+            baton_run_devctl(live, r.motor_state, r.motor_ocb, &r.motor_dev, 7,
+                             DCMD_MOTOR_GET_STATS, NULL, 0, &st, &out, &rec);
+            motor_record(&r, &rec);
+        }
+    }
+
+    baton_shadow_t sh;
+    baton_shadow_init(&sh, candidate);
+    int rc = baton_shadow_load(&sh, snap, snap_len);
+    CHECK(rc == 0, "shadow load failed: %d", rc);
+    baton_rec_t rec;
+    while (baton_ring_pop(ring, &rec))
+        baton_shadow_step(&sh, &rec);
+    res.replayed = sh.replayed;
+    res.diverged = sh.diverged;
+    res.skipped = sh.skipped;
+    res.gaps = sh.gaps;
+    memcpy(res.first, sh.first_div, sizeof res.first);
+    baton_shadow_free(&sh);
+    rig_free(&r);
+    free(ring);
+    return res;
+}
+
+static void test_shadow(void)
+{
+    printf("shadow 1.0.0 -> 1.0.0 (identity)\n");
+    shadow_result_t s = run_shadow(&motor_driver_v1, &motor_driver_v1, 3000, 500, 0.12);
+    CHECK(s.replayed > 2000 && s.diverged == 0 && s.gaps == 0 && s.skipped == 0,
+          "replayed %llu diverged %llu gaps %llu skipped %llu: %s",
+          (unsigned long long)s.replayed, (unsigned long long)s.diverged,
+          (unsigned long long)s.gaps, (unsigned long long)s.skipped, s.first);
+
+    printf("shadow 1.0.0 -> 2.0.0 (new feature, abi 1 -> 2): accept\n");
+    s = run_shadow(&motor_driver_v1, &motor_driver_v2, 3000, 500, 0.12);
+    CHECK(s.replayed > 2000 && s.diverged == 0, "diverged %llu: %s",
+          (unsigned long long)s.diverged, s.first);
+
+    printf("shadow 1.0.0 -> 2.0.1-bad (units bug): refuse\n");
+    s = run_shadow(&motor_driver_v1, &motor_driver_v3, 3000, 500, 0.12);
+    CHECK(s.diverged > 0, "bad build was not caught");
+    CHECK(strstr(s.first, "register write differs") != NULL, "unexpected first divergence: %s", s.first);
+    printf("    first divergence: %s\n", s.first);
+
+    printf("shadow 1.0.0 -> 2.0.2-slow (timing bug): shadow cannot see it\n");
+    s = run_shadow(&motor_driver_v1, &motor_driver_v4, 3000, 500, 0.12);
+    CHECK(s.diverged == 0, "slow build diverged: %s", s.first);
+}
+
+static void test_imu_shadow(void)
+{
+    printf("shadow imu 1.0.0 -> 1.0.0 with torn reads\n");
+    uint32_t *imu = &regfile[IMU_BASE / 4];
+    memset(regfile, 0, sizeof regfile);
+    baton_dev_t dev;
+    baton_dev_init_live(&dev, imu, IMU_REG_SPAN);
+    void *st = calloc(1, imu_driver.state_size), *oc = calloc(1, imu_driver.ocb_size);
+    imu_driver.open(st, oc, &dev);
+
+    uint8_t snap[BATON_STATE_MAX];
+    baton_tlv_w w = { snap, sizeof snap, 0, 0 };
+    baton_snapshot_begin(&w, &imu_driver, st);
+    baton_snapshot_add_ocb(&w, 3, 99, oc, imu_driver.ocb_size);
+
+    baton_shadow_t sh;
+    baton_shadow_init(&sh, &imu_driver);
+    CHECK(baton_shadow_load(&sh, snap, w.len) == 0, "load");
+
+    imu[IMU_REG_STATUS / 4] = 1;
+    for (uint32_t i = 0; i < 200; i++) {
+        imu[IMU_REG_SEQ / 4] = (i % 7 == 3) ? 2 * i + 1 : 2 * i;   /* some torn */
+        imu[IMU_REG_ANGLE / 4] = i * 10;
+        imu_sample_t smp;
+        baton_rec_t rec;
+        baton_run_read(&imu_driver, st, oc, &dev, 3, &smp, sizeof smp, &rec);
+        rec.seq = i;
+        baton_shadow_step(&sh, &rec);
+    }
+    CHECK(sh.replayed == 200 && sh.diverged == 0, "replayed %llu diverged %llu: %s",
+          (unsigned long long)sh.replayed, (unsigned long long)sh.diverged, sh.first_div);
+    baton_shadow_free(&sh);
+    free(st); free(oc);
+}
+
+static void test_snapshot_abi(void)
+{
+    printf("snapshot: abi 1 state imports into abi 2, foreign driver refused\n");
+    rig_t r;
+    rig_init(&r, &motor_driver_v1, 0.0, NULL);
+    int32_t lim = 12345;
+    size_t out = 0;
+    baton_run_devctl(&motor_driver_v1, r.motor_state, r.motor_ocb, &r.motor_dev, 7,
+                     DCMD_MOTOR_SET_LIMIT, &lim, sizeof lim, NULL, &out, NULL);
+
+    uint8_t snap[BATON_STATE_MAX];
+    baton_tlv_w w = { snap, sizeof snap, 0, 0 };
+    CHECK(baton_snapshot_begin(&w, &motor_driver_v1, r.motor_state) == 0, "export");
+
+    void *s2 = calloc(1, motor_driver_v2.state_size);
+    uint32_t abi = 0;
+    CHECK(baton_snapshot_import(snap, w.len, &motor_driver_v2, s2, &abi, NULL, NULL) == 0, "import");
+    CHECK(abi == 1, "abi %u", abi);
+
+    /* the limit survived the move: read it back through the new build */
+    void *o2 = calloc(1, motor_driver_v2.ocb_size);
+    motor_stats_t st;
+    out = sizeof st;
+    motor_driver_v2.devctl(s2, o2, &r.motor_dev, DCMD_MOTOR_GET_STATS, NULL, 0, &st, &out);
+    CHECK(st.limit_mN == 12345 && st.enabled == 1, "limit %d enabled %u", st.limit_mN, st.enabled);
+
+    void *si = calloc(1, imu_driver.state_size);
+    CHECK(baton_snapshot_import(snap, w.len, &imu_driver, si, NULL, NULL, NULL) != 0,
+          "imu accepted a motor snapshot");
+    free(s2); free(o2); free(si);
+    rig_free(&r);
+}
+
+int main(void)
+{
+    test_tlv();
+    test_ring();
+    test_balance();
+    test_bad_build_drops_pendulum();
+    test_shadow();
+    test_imu_shadow();
+    test_snapshot_abi();
+    printf("\n%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

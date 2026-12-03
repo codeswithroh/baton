@@ -1,0 +1,4 @@
+# Baton: OpenSSH in SDP 8.0 now splits sshd into sshd-session/sshd-auth;
+# the image template predates that, so add them to the system partition.
+[perms=0555] xbin/sshd-session=usr/libexec/sshd-session
+[perms=0555] xbin/sshd-auth=usr/libexec/sshd-auth

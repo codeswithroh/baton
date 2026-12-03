@@ -1,0 +1,177 @@
+# Baton
+
+**Hand a running QNX driver to its new version without missing a deadline.**
+
+Baton is live upgrade for QNX 8.0 resource-manager drivers. A new build of a
+driver starts next to the running one, proves itself against the live
+traffic, takes over the driver's state, its open connections and its
+pathname, and is watched until it has earned its place. If it misbehaves,
+the old build takes everything back. The applications using the driver keep
+their file descriptors the whole time and never notice.
+
+What a push looks like (the timings here are only illustrative):
+
+```
+$ baton push /dev/motor0 ./motor-2.0.0
+     4.120  push 1.0.0 -> /dev/motor0: started /baton/motor-2.0.0 (pid 286753)
+     4.131  2.0.0 (abi 2) is up; replaying live traffic from 1.0.0
+     6.140  shadow clean: 2000 ops replayed, 0 diverged; handing over
+     6.141  cutover: 2.0.0 owns /dev/motor0; 1 connection(s) moved; clients held ... us
+     6.141  watching 2.0.0 for 5000 ms (budget 500 us per op); 1.0.0 on standby
+    11.150  committed: 2.0.0 is live on /dev/motor0 (0 budget misses in 5000 ms watch)
+result: committed
+```
+
+## Why this matters
+
+Software-defined vehicles get over-the-air updates, but a driver update still
+means a reboot, so the car has to be parked first. An infusion pump or a
+surgical robot can't reboot mid-procedure, so known driver bugs wait for a
+maintenance window. A factory line stops for every driver fix.
+
+On a monolithic kernel there is no clean way around this: the driver lives in
+the kernel, and kernel live-patching swaps individual functions without moving
+any driver state. On QNX a driver is an ordinary process behind a pathname,
+reached by message passing. Baton turns that architecture into a product
+feature: **planned replacement of a driver with its state intact and no gap in
+service.** QNX's existing high-availability tools (HAM, client recovery)
+restart a driver after it dies and lose its state. Baton covers the other
+case, and the two fit together.
+
+## How it works
+
+```
+ balance (1 kHz)          motor 1.0.0                     motor 2.0.0            batond
+ ---------------          -----------                     -----------            ------
+ fd = open(/dev/motor0) ─▶ PRIMARY
+                                                                                  baton push
+                                                         spawned --takeover ◀───  posix_spawn
+                           BM_SHADOW_BEGIN ◀──────────── snapshot + shm ring
+ write(fd) ──────────────▶ serve + record op,             replay every op on a
+                           every register read/write ──▶  shadow copy; compare  ─▶ SHADOW_REPORT
+                                                                                   GO / ABORT
+                           BM_QUIESCE ◀───────────────── (GO)
+                           hold clients, export state
+                           BM_STATE ─────────────────────▶ import, resmgr_attach()
+                                                            same path (newest wins)
+                           open(/dev/motor0)+ADOPT(id) ──▶ (resolves to 2.0.0)
+                           STANDBY: relay ◀──────────────  reply
+ write(fd) ──────────────▶ relay ─────────────────────────▶ serve, time vs budget ─▶ BP_VIOLATION
+                                                                                   (pulse)
+                           BM_TAKEBACK / BM_RESUME ◀───────────────────────────────  rollback
+                           BM_RETIRE ◀─────────────────────────────────────────────  or commit
+```
+
+1. **Shadow.** The running build records every op it serves, including every
+   register access, into a lock-free ring in shared memory. The new build
+   replays them on a private copy of the state: register reads come from the
+   record, and register writes and replies are compared. One difference vetoes
+   the upgrade, and the first one is reported down to the register and value.
+2. **Handoff.** Inside a single message handler the old build stops serving,
+   exports its state as tag-length-value records (so a newer build can read
+   an older layout), and sends it to the new build. The new build registers
+   the same pathname. Plain registrations of one path resolve newest first, so
+   from then on every `open()` reaches the new build. `_RESMGR_FLAG_BEFORE`
+   would be the wrong tool: those registrations resolve oldest first. Clients
+   block in the old build for that window and are then served.
+3. **Relay.** Clients that opened the old build keep their fd. The old build
+   opens the path again (now resolving to the new build), re-binds each
+   connection with `DCMD_BATON_ADOPT`, and forwards messages from then on.
+   Priority inheritance carries through both hops. Chains never grow: a relay
+   whose target hands off again gets `ESTALE` and re-binds to the newest owner.
+4. **Watch.** The new build times each op against a budget and sends a pulse to
+   batond on a miss. The old build stays on standby. A budget miss triggers a
+   live take-back that moves state, connections and pathname back. A crash
+   triggers a resume from the state saved at cutover.
+5. **Commit.** After the watch window the old build retires. It unmaps the
+   hardware and relays until its last client closes, then exits.
+
+## Demo scenarios
+
+The demo has a simulated cart-pole: `plant` exposes its sensors and its force
+actuator as device registers in shared memory, exactly where a board exposes
+MMIO. `imu` and `motor` are Baton drivers for those registers. `balance` is a
+plain 1 kHz control loop that keeps the pendulum upright and counts its own
+late cycles.
+
+| scenario | build | what happens |
+|---|---|---|
+| `good` | 2.0.0: adds a slew limiter and a new state field (abi 1 → 2) | shadow clean, cutover, committed |
+| `bad` | 2.0.1-bad: clamps in centinewtons, which would drop the pendulum | **refused in shadow** at the first wrong register write; 1.0.0 never stops |
+| `slow` | 2.0.2-slow: 2 ms "settle" wait per command (same behaviour, wrong timing) | passes shadow, misses the budget in watch, **rolled back live** |
+| `crash` | 2.0.3-crash, pushed with `--no-shadow` | crashes during watch, **standby resumes** |
+| `soak N` | alternating 1.0.0 and 2.0.0, N times | every upgrade committed while the loop runs |
+
+## Build and run
+
+**QNX version:** QNX SDP 8.0 (QNX Everywhere, non-commercial)
+**Targets:** QEMU x86_64 or aarch64le; Raspberry Pi 5 (aarch64le)
+**Toolchain:** `qcc` from SDP 8.0 (`-Vgcc_ntox86_64` / `-Vgcc_ntoaarch64le`), GNU make
+
+```sh
+source ~/qnx800/qnxsdp-env.sh
+make qnx                       # x86_64 QEMU target
+make qnx ARCH=aarch64le        # Raspberry Pi 5 / aarch64 QEMU
+make deploy TARGET=root@<target-ip> TARGET_DIR=/data/baton
+```
+
+On the target, as root (the drivers attach under `/dev`):
+
+```sh
+/data/baton/demo.sh <host-ip>        # 10.0.2.2 from QEMU user networking
+/data/baton/scenario.sh good
+/data/baton/scenario.sh bad
+/data/baton/scenario.sh slow
+/data/baton/scenario.sh crash
+/data/baton/scenario.sh soak 20
+```
+
+On the host:
+
+```sh
+python3 host/dashboard/server.py     # http://localhost:8080
+```
+
+Host tests for the portable half (state encoding, shadow ring, record and
+replay, the control loop) need no QNX SDP:
+
+```sh
+make test
+```
+
+See [docs/BUILD.md](docs/BUILD.md) for setting up SDP 8.0 on macOS (Docker)
+or Linux, and for QEMU and Raspberry Pi 5 targets.
+
+## Where QNX is used
+
+| file | QNX mechanism |
+|---|---|
+| `lib/qnx_resmgr.c` `path_attach()` | `resmgr_attach()` of an already-served path: the newest plain registration resolves first, so the new build takes every new `open()` |
+| `lib/qnx_resmgr.c` `ocb_calloc()`, `io_read/write/devctl()` | custom OCBs via `iofunc_mount_t`, `iofunc_*_verify`, `resmgr_msgread`, `MsgReply(v)` |
+| `lib/qnx_resmgr.c` `on_quiesce()`, `on_state()`, `pull_from()` | handoff over native `MsgSend`/`MsgSendv`/`MsgRead`, `name_attach`/`name_open`, `message_attach` on the resmgr's dispatch |
+| `lib/qnx_resmgr.c` `relay_*()`, `adopt_locked()` | relaying through the pathname space, connection adoption with a private `devctl` |
+| `lib/qnx_resmgr.c` `watch_check()` | `ClockCycles()` budget checks, `MsgSendPulse` to batond (never blocks the driver) |
+| `lib/qnx_resmgr.c` `dev_map()` | `mmap_device_memory()` for real registers, `shm_open` for the simulated board |
+| `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `posix_spawn`, `ConnectServerInfo`, **slog2** audit log |
+| `apps/balance/balance.c` | `SCHED_FIFO` loop driven by a timer pulse, `ClockCycles` deadlines |
+
+## What the numbers mean
+
+Every count Baton shows is about Baton or the demo's own software: ops
+replayed by the shadow, divergences, the time *our* driver held its clients
+during a handoff, budget misses of *our* driver, and late cycles of *our*
+control loop. None of it measures QNX itself or compares it with another OS.
+
+## Limits
+
+- Driver ops must be deterministic in their state, input and register reads.
+  Interrupt-driven state needs an export hook. That is planned and not done.
+- Clients keep the old build's credentials when relayed, and a relay costs one
+  extra message hop until the client reopens the path.
+- One upgrade per path at a time; thread pools assume a handful of concurrent
+  clients per driver.
+- No secpol policy ships yet; the demo runs as root.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

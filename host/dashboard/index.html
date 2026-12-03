@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baton</title>
+<style>
+  :root {
+    --bg: #0b0d10;
+    --panel: #12161b;
+    --line: #232a33;
+    --text: #e6e9ee;
+    --dim: #8a94a3;
+    --faint: #5a6472;
+    --ok: #3ddc97;
+    --warn: #ffb547;
+    --bad: #ff5d5d;
+    --info: #6cb6ff;
+    --violet: #b892ff;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 18px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font: 700 20px var(--mono); letter-spacing: .14em; }
+  header .sub { color: var(--dim); }
+  header .demo { margin-left: auto; color: #111; background: var(--warn); font: 600 11px var(--mono); padding: 3px 8px; border-radius: 4px; display: none; }
+  header .conn { margin-left: auto; font: 12px var(--mono); color: var(--faint); }
+  header .demo.on + .conn { margin-left: 12px; }
+  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } header { padding: 14px 16px; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .panel h2 { margin: 0 0 10px; font: 600 11px var(--mono); letter-spacing: .12em; color: var(--dim); text-transform: uppercase; }
+  .stage canvas { width: 100%; height: 300px; display: block; }
+  .controls { display: flex; gap: 8px; margin-top: 10px; }
+  button { background: #1b2129; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; font: 13px var(--sans); cursor: pointer; }
+  button:hover { border-color: var(--dim); }
+  .force { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--dim); font: 12px var(--mono); }
+  .force .bar { flex: 1; height: 6px; background: #1b2129; border-radius: 3px; position: relative; overflow: hidden; }
+  .force .bar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--info); }
+  .side { display: grid; gap: 16px; align-content: start; }
+  .big { display: flex; align-items: baseline; gap: 10px; }
+  .big .n { font: 700 56px/1 var(--mono); color: var(--ok); }
+  .big .n.bad { color: var(--bad); }
+  .big .of { color: var(--dim); font: 13px var(--mono); }
+  .kv { display: flex; gap: 18px; margin-top: 8px; color: var(--dim); font: 12px var(--mono); flex-wrap: wrap; }
+  .kv b { color: var(--text); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+  td { padding: 6px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
+  tr:first-child td { border-top: 0; }
+  .role { padding: 2px 7px; border-radius: 4px; font-size: 11px; }
+  .role.owner { background: rgba(61,220,151,.14); color: var(--ok); }
+  .role.standby { background: rgba(108,182,255,.14); color: var(--info); }
+  .role.incoming { background: rgba(184,146,255,.16); color: var(--violet); }
+  .role.relay { background: rgba(138,148,163,.14); color: var(--dim); }
+  .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .step { text-align: center; padding: 8px 2px; border-radius: 6px; border: 1px solid var(--line); color: var(--faint); font: 600 11px var(--mono); letter-spacing: .05em; }
+  .step.done { color: var(--text); border-color: #36414d; }
+  .step.now { color: #0b0d10; background: var(--violet); border-color: var(--violet); }
+  .step.ok { color: #0b0d10; background: var(--ok); border-color: var(--ok); }
+  .step.bad { color: #0b0d10; background: var(--bad); border-color: var(--bad); }
+  .step.warn { color: #0b0d10; background: var(--warn); border-color: var(--warn); }
+  .verdict { margin-top: 10px; font: 13px var(--mono); color: var(--dim); min-height: 1.4em; }
+  .timeline { grid-column: 1 / -1; }
+  .log { max-height: 300px; overflow: auto; font: 12px/1.6 var(--mono); }
+  .log div { display: grid; grid-template-columns: 70px 74px 1fr; gap: 10px; padding: 2px 0; }
+  .log .t { color: var(--faint); }
+  .log .k { text-transform: uppercase; font-size: 10px; letter-spacing: .08em; padding-top: 2px; }
+  .k.spawn, .k.info { color: var(--dim); } .k.shadow { color: var(--violet); } .k.cutover { color: var(--info); }
+  .k.commit { color: var(--ok); } .k.refused, .k.budget { color: var(--warn); } .k.rollback, .k.error { color: var(--bad); }
+  .empty { color: var(--faint); font: 12px var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <h1>BATON</h1>
+  <span class="sub">live driver upgrades on QNX 8.0</span>
+  <span class="demo" id="demo">SIMULATED DATA (UI preview)</span>
+  <span class="conn" id="conn">connecting...</span>
+</header>
+<main>
+  <section class="panel stage">
+    <h2>Plant: cart-pole on /dev/imu0 + /dev/motor0</h2>
+    <canvas id="cv"></canvas>
+    <div class="controls">
+      <button id="nudge">Nudge</button>
+      <button id="reset">Reset</button>
+      <div class="force">force <div class="bar"><i id="fbar"></i></div><span id="fval">0.0 N</span></div>
+    </div>
+  </section>
+
+  <div class="side">
+    <section class="panel">
+      <h2>Control loop (never restarted)</h2>
+      <div class="big"><span class="n" id="late">0</span><span class="of" id="of">late cycles</span></div>
+      <div class="kv"><span>cycles <b id="cycles">0</b></span><span>I/O errors <b id="errors">0</b></span><span>upgrades <b id="ups">0</b></span></div>
+    </section>
+
+    <section class="panel">
+      <h2>Current upgrade</h2>
+      <div class="steps">
+        <div class="step" data-s="spawn">SPAWN</div>
+        <div class="step" data-s="shadow">SHADOW</div>
+        <div class="step" data-s="cutover">CUTOVER</div>
+        <div class="step" data-s="watch">WATCH</div>
+        <div class="step" data-s="result" id="result">RESULT</div>
+      </div>
+      <div class="verdict" id="verdict">no upgrade yet</div>
+    </section>
+
+    <section class="panel">
+      <h2>Drivers</h2>
+      <table id="drivers"><tr><td class="empty">waiting for batond...</td></tr></table>
+    </section>
+  </div>
+
+  <section class="panel timeline">
+    <h2>Timeline (batond audit log)</h2>
+    <div class="log" id="log"><div class="empty">no events yet</div></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+let pose = { x: 0, th: 0, f: 0, fallen: 0 };
+let committed = 0, firstEvent = true;
+
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const span = 2.8, scale = w / span, ground = h - 46, cx = w / 2;
+  ctx.strokeStyle = css("--line"); ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(cx - 1.2 * scale, ground); ctx.lineTo(cx + 1.2 * scale, ground); ctx.stroke();
+  ctx.fillStyle = css("--faint");
+  for (const s of [-1.2, 1.2]) ctx.fillRect(cx + s * scale - 2, ground - 12, 4, 12);
+  const cartX = cx + pose.x * scale;
+  ctx.fillStyle = "#1e2630"; ctx.strokeStyle = "#3a4654"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.roundRect(cartX - 34, ground - 30, 68, 26, 5); ctx.fill(); ctx.stroke();
+  const L = Math.min(1.0 * scale, ground - 30 - 24);
+  const tipX = cartX + L * Math.sin(pose.th), tipY = ground - 30 - L * Math.cos(pose.th);
+  ctx.strokeStyle = pose.fallen ? css("--bad") : css("--ok"); ctx.lineWidth = 6; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cartX, ground - 30); ctx.lineTo(tipX, tipY); ctx.stroke();
+  ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(tipX, tipY, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = css("--dim"); ctx.font = "12px " + css("--mono");
+  ctx.fillText(`angle ${(pose.th * 180 / Math.PI).toFixed(2)}°   cart ${pose.x.toFixed(3)} m`, 12, 20);
+  if (pose.fallen) { ctx.fillStyle = css("--bad"); ctx.fillText("PENDULUM DOWN", 12, 38); }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+function setStep(name, cls) {
+  const order = ["spawn", "shadow", "cutover", "watch", "result"];
+  const idx = order.indexOf(name);
+  document.querySelectorAll(".step").forEach((el, i) => {
+    el.className = "step" + (i < idx ? " done" : i === idx ? " " + (cls || "now") : "");
+  });
+}
+
+function onEvent(e) {
+  const log = $("log");
+  if (firstEvent) { log.innerHTML = ""; firstEvent = false; }
+  const row = document.createElement("div");
+  row.innerHTML = `<span class="t">${(e.t / 1000).toFixed(3)}</span><span class="k ${e.kind}">${e.kind}</span><span></span>`;
+  row.lastChild.textContent = (e.push ? `#${e.push} ` : "") + e.text;
+  log.prepend(row);
+  while (log.children.length > 300) log.lastChild.remove();
+
+  const v = $("verdict");
+  switch (e.kind) {
+    case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; v.textContent = e.text; break;
+    case "shadow": setStep("shadow"); v.textContent = e.text; break;
+    case "cutover": setStep(e.text.startsWith("watching") ? "watch" : "cutover"); v.textContent = e.text; break;
+    case "budget": setStep("watch", "warn"); v.textContent = e.text; break;
+    case "commit": $("result").textContent = "COMMITTED"; setStep("result", "ok"); v.textContent = e.text; $("ups").textContent = ++committed; break;
+    case "refused": $("result").textContent = "REFUSED"; setStep("result", "bad"); v.textContent = e.text; break;
+    case "rollback": $("result").textContent = "ROLLED BACK"; setStep("result", "warn"); v.textContent = e.text; break;
+    case "error": $("result").textContent = "FAILED"; setStep("result", "bad"); v.textContent = e.text; break;
+  }
+}
+
+function onRegistry(r) {
+  const t = $("drivers");
+  t.innerHTML = "";
+  const rows = (r.drivers || []).slice().sort((a, b) => a.path.localeCompare(b.path) || a.role.localeCompare(b.role));
+  if (!rows.length) { t.innerHTML = `<tr><td class="empty">no drivers registered</td></tr>`; return; }
+  for (const d of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td></td><td></td><td></td><td><span class="role ${d.role}">${d.role}</span></td>`;
+    tr.children[0].textContent = d.path;
+    tr.children[1].textContent = d.version;
+    tr.children[2].textContent = "pid " + d.pid;
+    t.appendChild(tr);
+  }
+}
+
+function onBalance(b) {
+  $("late").textContent = b.misses.toLocaleString();
+  $("late").classList.toggle("bad", b.misses > 0);
+  $("of").textContent = `late of ${b.cycles.toLocaleString()} cycles`;
+  $("cycles").textContent = b.cycles.toLocaleString();
+  $("errors").textContent = b.errors.toLocaleString();
+}
+
+function onPlant(p) {
+  pose = p;
+  const pct = Math.max(-50, Math.min(50, p.f / 20 * 50));
+  const bar = $("fbar");
+  bar.style.left = (pct < 0 ? 50 + pct : 50) + "%";
+  bar.style.width = Math.abs(pct) + "%";
+  $("fval").textContent = p.f.toFixed(1) + " N";
+}
+
+function connect() {
+  const es = new EventSource("/events");
+  es.onopen = () => { $("conn").textContent = "live"; };
+  es.onerror = () => { $("conn").textContent = "reconnecting..."; };
+  es.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.src === "dashboard") { $("demo").style.display = d.demo ? "inline-block" : "none"; $("demo").classList.toggle("on", d.demo); }
+    else if (d.src === "plant") onPlant(d);
+    else if (d.src === "balance") onBalance(d);
+    else if (d.type === "event") onEvent(d);
+    else if (d.type === "registry") onRegistry(d);
+  };
+}
+connect();
+$("nudge").onclick = () => fetch("/nudge", { method: "POST" });
+$("reset").onclick = () => fetch("/reset", { method: "POST" });
+</script>
+</body>
+</html>

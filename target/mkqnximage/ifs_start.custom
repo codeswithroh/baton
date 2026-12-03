@@ -1,0 +1,3 @@
+# Baton: make the split sshd helpers visible where sshd looks for them.
+procmgr_symlink /system/xbin/sshd-session /usr/libexec/sshd-session
+procmgr_symlink /system/xbin/sshd-auth /usr/libexec/sshd-auth
