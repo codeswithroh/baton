@@ -128,6 +128,19 @@ dashboard destination:
 `baton ls` shows who owns each path. `baton log` follows every event.
 `slog2info -b batond` shows the audit trail.
 
+### Chaos tests
+
+Fault injection is off unless batond runs with `-F`:
+
+```sh
+CHAOS=1 /data/baton/demo.sh <host-ip>
+/data/baton/chaos.sh               # 17 cells; writes chaos-matrix.md next to it
+```
+
+Each cell is `baton push ... --fault in.<step>:<kill|stall=MS>` (or `out.`),
+see the table at the top of `target/chaos.sh`. Results also appear live on
+the dashboard.
+
 ## Troubleshooting
 
 - **`resmgr_attach(/dev/motor0): Operation not permitted`**: run as root.

@@ -62,6 +62,7 @@ struct bocb {
     uint64_t         id;
     uint32_t         origin;        /* pid of the client that opened it */
     int              adopted;       /* created by DCMD_BATON_ADOPT: client relays */
+    int              unbound;       /* opened on the staging path; waits for ADOPT */
     enum omode       mode;
     void            *priv;
     pthread_mutex_t  m;
@@ -128,17 +129,25 @@ static struct {
     uint32_t   budget_us;
     uint64_t   cps;
     uint64_t   last_violation;
+    uint32_t   watch_writes;
 
     int        batond;          /* coid, -1 if batond is not running */
 
     /* takeover options */
     char       peer[BATON_MAX_NAME];
+    char       stage[BATON_MAX_PATH];
     uint32_t   push_id;
     int        no_shadow;
     unsigned   relax;
 } g = { .path_id = -1, .stage_id = -1, .batond = -1 };
 
 static void transferred_free_locked(void);
+
+/* Snapshot buffers for the handoff. File scope so baton_main can touch them
+ * up front: a first-touch page fault inside the hold costs clients time. */
+static uint8_t hand_snap[BATON_STATE_MAX + 8192];   /* outgoing: export */
+static uint8_t recv_snap[BATON_STATE_MAX + 8192];   /* incoming: BM_STATE */
+static void   *spare_state;                         /* incoming: import target */
 
 /* ------------------------------------------------------------ logging */
 
@@ -158,6 +167,81 @@ static void logf_(const char *fmt, ...)
 static uint64_t now_us(void)
 {
     return ClockCycles() * 1000000ull / g.cps;
+}
+
+/* ---------------------------------------------------- fault injection */
+
+/* Chaos tests arm one fault per push (BATON_FAULT in the environment of an
+ * incoming build, BM_FAULT for a running one). Each fault point names a
+ * protocol step; an armed fault fires once. Disarmed, a fault point is a
+ * string compare against an empty phase. */
+static baton_fault_t   fault;
+static pthread_mutex_t fault_m = PTHREAD_MUTEX_INITIALIZER;
+
+static void fault_arm(const char *spec)
+{
+    pthread_mutex_lock(&fault_m);
+    if (baton_fault_parse(spec, &fault) != 0) {
+        LOG("ignoring bad fault spec '%s'", spec);
+        memset(&fault, 0, sizeof fault);
+    } else if (fault.action != BFAULT_NONE) {
+        LOG("fault armed: %s", spec);
+    }
+    pthread_mutex_unlock(&fault_m);
+}
+
+static void fault_point(const char *phase)
+{
+    if (fault.action == BFAULT_NONE)
+        return;
+    pthread_mutex_lock(&fault_m);
+    baton_fault_t f = fault;
+    int hit = f.action != BFAULT_NONE && !strcmp(f.phase, phase);
+    if (hit)
+        fault.action = BFAULT_NONE;
+    pthread_mutex_unlock(&fault_m);
+    if (!hit)
+        return;
+    switch (f.action) {
+    case BFAULT_KILL:
+        LOG("FAULT INJECTED at %s: SIGKILL", phase);
+        kill(getpid(), SIGKILL);
+        for (;;)            /* delivery is asynchronous: go no further */
+            pause();
+    case BFAULT_EXIT:
+        LOG("FAULT INJECTED at %s: exit", phase);
+        _exit(9);
+    case BFAULT_STALL: {
+        LOG("FAULT INJECTED at %s: stall %u ms", phase, f.ms);
+        struct timespec ts = { f.ms / 1000, (long)(f.ms % 1000) * 1000000L };
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+            ;
+        LOG("stall at %s over", phase);
+        break;
+    }
+    }
+}
+
+static void *fault_later(void *arg)
+{
+    usleep(300000);
+    fault_point(arg);
+    return NULL;
+}
+
+/* g.lock, but give up after `ms`: batond must never wait on a driver that
+ * is stuck holding its own lock */
+static int lock_timed(unsigned ms)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    return pthread_mutex_timedlock(&g.lock, &ts);
 }
 
 /* ------------------------------------------------------------- OCBs */
@@ -240,16 +324,39 @@ static void rec_commit(baton_rec_t *rec)
         return;
     rec->seq = g.ring_seq++;
     baton_ring_push(g.ring, rec);
+    if (g.ring_seq == 100)
+        fault_point("out.shadow");
 }
 
-static void shadow_stop_locked(void)
+/* Stop recording. Unmapping a ring of a few MB is not free, so a caller
+ * inside the hold passes `later` and unmaps after releasing the lock. */
+struct ring_release { void *p; size_t len; char name[BATON_MAX_NAME]; };
+
+static void shadow_stop_locked_later(struct ring_release *later)
 {
     if (!g.ring)
         return;
     atomic_store(&g.ring->closed, 1);
-    munmap(g.ring, g.ring_bytes);
-    shm_unlink(g.ring_name);
+    later->p = g.ring;
+    later->len = g.ring_bytes;
+    strlcpy(later->name, g.ring_name, sizeof later->name);
     g.ring = NULL;
+}
+
+static void ring_release(struct ring_release *r)
+{
+    if (!r->p)
+        return;
+    munmap(r->p, r->len);
+    shm_unlink(r->name);
+    r->p = NULL;
+}
+
+static void shadow_stop_locked(void)
+{
+    struct ring_release r = { 0 };
+    shadow_stop_locked_later(&r);
+    ring_release(&r);
 }
 
 /* --------------------------------------------------------- watch */
@@ -288,6 +395,14 @@ static IOFUNC_OCB_T *ocb_calloc(resmgr_context_t *ctp, IOFUNC_ATTR_T *attr)
     o->mode = O_LOCAL;
 
     pthread_mutex_lock(&g.lock);
+    if (g.role == R_INCOMING) {
+        /* the outgoing build pre-opens our staging path before the handoff,
+         * so re-binding its clients during the hold is one devctl each */
+        o->unbound = 1;
+        ocb_link(o);
+        pthread_mutex_unlock(&g.lock);
+        return o;
+    }
     if (g.role != R_PRIMARY) {
         /* the pathname moved while this open was queued */
         pthread_mutex_unlock(&g.lock);
@@ -334,7 +449,7 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *o)
     int retired_idle = 0;
 
     pthread_mutex_lock(&g.lock);
-    if (o->mode == O_LOCAL && g.role == R_PRIMARY) {
+    if (o->mode == O_LOCAL && g.role == R_PRIMARY && !o->unbound) {
         baton_rec_t rb, *rec = rec_slot(&rb);
         baton_run_close(g.drv, g.state, o->priv, &g.dev, o->id, rec);
         rec_commit(rec);
@@ -433,8 +548,20 @@ static int relay_reresolve(struct bocb *o, int oldfd)
 #define IOBUF 4096
 /* While the owner changes (handoff, or a crash before the standby resumes)
  * the pathname can briefly resolve to nobody; relayed clients wait it out in
- * 1 ms steps rather than see an error. */
-#define RELAY_TRIES 64
+ * 1 ms steps, for up to a second, rather than see an error. */
+#define RELAY_WAIT_US 1000000
+
+/* Our relay is broken or not bound yet: re-bind it, or wait a step.
+ * Returns -1 once the deadline has passed. */
+static int relay_retry(struct bocb *o, int fd, uint64_t deadline)
+{
+    if (relay_reresolve(o, fd) == EOK)
+        return 0;
+    if (now_us() > deadline)
+        return -1;
+    usleep(1000);
+    return 0;
+}
 
 static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
 {
@@ -443,10 +570,13 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
         return st;
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
         return ENOSYS;
+    if (o->unbound)
+        return EBADF;
     size_t n = msg->i.nbytes > IOBUF ? IOBUF : msg->i.nbytes;
     uint8_t buf[IOBUF];
+    uint64_t deadline = now_us() + RELAY_WAIT_US;
 
-    for (int tries = 0; tries < RELAY_TRIES; tries++) {
+    for (;;) {
         pthread_mutex_lock(&g.lock);
         if (o->mode == O_LOCAL && g.role == R_PRIMARY) {
             baton_rec_t rb, *rec = rec_slot(&rb);
@@ -466,8 +596,11 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
             return ESTALE;
 
         int fd = relay_get(o);
-        if (fd < 0)
+        if (fd < 0) {
+            if (relay_retry(o, -1, deadline))
+                return EAGAIN;
             continue;
+        }
         ssize_t r = read(fd, buf, n);
         int err = r < 0 ? errno : EOK;
         relay_put(o);
@@ -477,10 +610,9 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
         }
         if (!relay_error(err))
             return err;
-        if (relay_reresolve(o, fd) != EOK)
-            usleep(1000);
+        if (relay_retry(o, fd, deadline))
+            return EAGAIN;
     }
-    return EAGAIN;
 }
 
 static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
@@ -494,14 +626,19 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
     if (n > IOBUF)
         return EMSGSIZE;
     uint8_t buf[IOBUF];
+    if (o->unbound)
+        return EBADF;
     if (n && resmgr_msgread(ctp, buf, n, sizeof(msg->i)) != (ssize_t)n)
         return EFAULT;
+    uint64_t deadline = now_us() + RELAY_WAIT_US;
 
-    for (int tries = 0; tries < RELAY_TRIES; tries++) {
+    for (;;) {
         pthread_mutex_lock(&g.lock);
         if (o->mode == O_LOCAL && g.role == R_PRIMARY) {
             baton_rec_t rb, *rec = rec_slot(&rb);
             uint64_t t0 = now_us();
+            if (g.watch && ++g.watch_writes == 50)
+                fault_point("in.watch");
             ssize_t r = baton_run_write(g.drv, g.state, o->priv, &g.dev, o->id, buf, n, rec);
             rec_commit(rec);
             watch_check(t0);
@@ -517,8 +654,11 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
             return ESTALE;
 
         int fd = relay_get(o);
-        if (fd < 0)
+        if (fd < 0) {
+            if (relay_retry(o, -1, deadline))
+                return EAGAIN;
             continue;
+        }
         ssize_t r = write(fd, buf, n);
         int err = r < 0 ? errno : EOK;
         relay_put(o);
@@ -528,10 +668,9 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
         }
         if (!relay_error(err))
             return err;
-        if (relay_reresolve(o, fd) != EOK)
-            usleep(1000);
+        if (relay_retry(o, fd, deadline))
+            return EAGAIN;
     }
-    return EAGAIN;
 }
 
 /* DCMD_BATON_ADOPT: bind this fresh connection to a record handed over by a
@@ -562,9 +701,12 @@ static int adopt_locked(struct bocb *o, uint64_t id, pid_t client)
     }
 
     /* undo the fresh open this connection did, then take the record */
-    baton_rec_t rb, *rec = rec_slot(&rb);
-    baton_run_close(g.drv, g.state, o->priv, &g.dev, o->id, rec);
-    rec_commit(rec);
+    if (!o->unbound) {
+        baton_rec_t rb, *rec = rec_slot(&rb);
+        baton_run_close(g.drv, g.state, o->priv, &g.dev, o->id, rec);
+        rec_commit(rec);
+    }
+    o->unbound = 0;
     free(o->priv);
     o->priv = priv;
     o->id = id;
@@ -595,13 +737,17 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
         if (in_n < sizeof id)
             return EINVAL;
         memcpy(&id, in, sizeof id);
+        fault_point("in.adopt");
         pthread_mutex_lock(&g.lock);
         int err = (g.role == R_PRIMARY) ? adopt_locked(o, id, ctp->info.pid) : EAGAIN;
         pthread_mutex_unlock(&g.lock);
         return err;
     }
 
-    for (int tries = 0; tries < RELAY_TRIES; tries++) {
+    if (o->unbound)
+        return EBADF;
+    uint64_t deadline = now_us() + RELAY_WAIT_US;
+    for (;;) {
         int ret;
         size_t out_n = cap;
         pthread_mutex_lock(&g.lock);
@@ -621,8 +767,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
             if (mode == O_MOVED)
                 return ESTALE;
             int fd = relay_get(o);
-            if (fd < 0)
+            if (fd < 0) {
+                if (relay_retry(o, -1, deadline))
+                    return EAGAIN;
                 continue;
+            }
             memcpy(out, in, in_n);
             int info = 0;
             int err = devctl(fd, (int)dcmd, out, nbytes, &info);
@@ -630,8 +779,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
             if (err != EOK) {
                 if (!relay_error(err))
                     return err;
-                if (relay_reresolve(o, fd) != EOK)
-                    usleep(1000);
+                if (relay_retry(o, fd, deadline))
+                    return EAGAIN;
                 continue;
             }
             ret = info;
@@ -647,7 +796,6 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
         MsgReplyv(ctp->rcvid, EOK, iov, out_n ? 2 : 1);
         return _RESMGR_NOREPLY;
     }
-    return EAGAIN;
 }
 
 /* --------------------------------------------------- path & device */
@@ -667,14 +815,6 @@ static int path_attach(void)
         return -errno;
     }
     return 0;
-}
-
-static void path_detach(void)
-{
-    if (g.path_id < 0)
-        return;
-    resmgr_detach(g.dpp, g.path_id, _RESMGR_DETACH_PATHNAME);
-    g.path_id = -1;
 }
 
 static int dev_map(void)
@@ -733,7 +873,7 @@ static int snapshot_locked(uint8_t *buf, size_t cap, size_t *len, unsigned *n)
         return rc;
     unsigned count = 0;
     for (struct bocb *o = g.ocbs; o; o = o->next) {
-        if (o->mode != O_LOCAL)
+        if (o->mode != O_LOCAL || o->unbound)
             continue;
         baton_snapshot_add_ocb(&w, o->id, o->origin, o->priv, g.drv->ocb_size);
         count++;
@@ -860,51 +1000,86 @@ static void on_shadow_end(message_context_t *ctp)
 }
 
 /* We are the outgoing build. Everything between taking g.lock and releasing
- * it is the hold window our clients see. */
+ * it is the hold window our clients see, so whatever can be done before it
+ * is: connecting to the incoming build, and opening its staging path once
+ * per connection we will have to re-bind. */
+#define MAX_PREBIND 16
+
 static void on_quiesce(message_context_t *ctp, const bm_quiesce_t *m)
 {
-    static uint8_t snap[BATON_STATE_MAX + 8192];
-    bm_quiesce_reply_t r = { 0 };
+    uint8_t *snap = hand_snap;
+    bm_done_t r;
+    memset(&r, 0, sizeof r);
+    r.hdr.type = BM_DONE;
     size_t len = 0;
     unsigned n = 0;
+    int pre[MAX_PREBIND], npre = 0, used = 0;
+    int detach_id = -1;
+    struct ring_release ring_old = { 0 };
+
+    int coid = name_open(m->name, 0);
+    if (coid < 0) {
+        int err = errno;
+        reply_status(ctp, -err, 0);
+        LOG("handoff to pid %d failed: %s", m->pid, strerror(err));
+        return;
+    }
+    reply_status(ctp, 0, 0);        /* accepted; the result follows as BM_DONE */
+    if (m->stage[0]) {
+        unsigned want = 0;
+        pthread_mutex_lock(&g.lock);
+        for (struct bocb *o = g.ocbs; o; o = o->next)
+            if (o->mode == O_LOCAL && !o->adopted && !o->unbound)
+                want++;
+        pthread_mutex_unlock(&g.lock);
+        while (npre < (int)want && npre < MAX_PREBIND) {
+            int fd = open(m->stage, O_RDWR);
+            if (fd < 0)
+                break;
+            pre[npre++] = fd;
+        }
+    }
 
     pthread_mutex_lock(&g.lock);
-    uint64_t t0 = now_us();
+    uint64_t t0 = now_us(), t1 = t0, t2 = t0, t3 = t0;
+    fault_point("out.quiesce");
     if (g.role != R_PRIMARY) {
         r.status = -EAGAIN;
         goto out;
     }
-    shadow_stop_locked();
-    r.status = snapshot_locked(snap, sizeof snap, &len, &n);
+    shadow_stop_locked_later(&ring_old);
+    r.status = snapshot_locked(snap, sizeof hand_snap, &len, &n);
     if (r.status)
         goto out;
+    t1 = now_us();
 
     /* hand the state over; the incoming build registers the pathname (newest
      * registration wins) before it replies, so no open() ever fails */
-    int coid = name_open(m->name, 0);
-    if (coid < 0) {
-        r.status = -errno;
-        goto out;
-    }
-    bm_state_t sm = { { BM_STATE, 0, (uint32_t)len }, getpid() };
+    bm_state_t sm = { { BM_STATE, 0, (uint32_t)len }, getpid(), ClockCycles() };
     iov_t iov[2];
     SETIOV(&iov[0], &sm, sizeof sm);
     SETIOV(&iov[1], snap, len);
     bm_status_reply_t sr = { -EIO, 0 };
     if (MsgSendv(coid, iov, 2, &(iov_t){ .iov_base = &sr, .iov_len = sizeof sr }, 1) < 0)
         sr.status = -errno;
-    name_close(coid);
+    t2 = now_us();
     if (sr.status != 0) {
         r.status = sr.status;
         goto out;
     }
+    fault_point("out.state");
 
-    /* from here on the incoming build owns the pathname and the hardware */
-    path_detach();
+    /* from here on the incoming build owns the pathname and the hardware.
+     * Its registration is newer than ours, so every open() already resolves
+     * to it; our own registration is dropped after the hold. */
+    detach_id = g.path_id;
+    g.path_id = -1;
     g.dev.mode = BDEV_DETACHED;
     g.role = R_STANDBY;
+    t3 = now_us();
+    fault_point("out.adopt");
     for (struct bocb *o = g.ocbs; o; o = o->next) {
-        if (o->mode != O_LOCAL)
+        if (o->mode != O_LOCAL || o->unbound)
             continue;
         if (o->adopted) {
             struct pending *keep = calloc(1, sizeof *keep);
@@ -920,56 +1095,79 @@ static void on_quiesce(message_context_t *ctp, const bm_quiesce_t *m)
             set_mode(o, O_MOVED);       /* its client is a relay: ESTALE */
             continue;
         }
-        int fd = open(g.path, O_RDWR);
+        int from_pre = used < npre;
+        int fd = from_pre ? pre[used++] : open(g.path, O_RDWR);
         uint64_t id = o->id;
         if (fd >= 0 && devctl(fd, DCMD_BATON_ADOPT, &id, sizeof id, NULL) == EOK) {
             pthread_mutex_lock(&o->m);
             o->relay_fd = fd;
             o->mode = O_RELAY;
             pthread_mutex_unlock(&o->m);
+            if (from_pre)
+                r.hold.prebound++;
         } else {
+            /* the new owner is gone or not answering: relay with no
+             * connection yet; our client waits (up to a second) while the
+             * relay re-binds, or until a standby resumes */
             if (fd >= 0)
                 close(fd);
-            LOG("ocb %llx could not be re-bound; its client will see ESTALE",
+            LOG("ocb %llx not re-bound yet; its client waits for an owner",
                 (unsigned long long)o->id);
-            set_mode(o, O_MOVED);
+            pthread_mutex_lock(&o->m);
+            o->relay_fd = -1;
+            o->mode = O_RELAY;
+            pthread_mutex_unlock(&o->m);
         }
     }
     r.ocbs = n;
-out:
-    r.hold_us = (uint32_t)(now_us() - t0);
+out:;
+    uint64_t t4 = now_us();
     pthread_mutex_unlock(&g.lock);
-    MsgReply(ctp->rcvid, EOK, &r, sizeof r);
-    if (r.status == 0)
-        LOG("handed off to pid %d: %u connection(s), clients held %u us; now standby",
-            m->pid, r.ocbs, r.hold_us);
-    else
+    ring_release(&ring_old);
+    if (detach_id >= 0)
+        resmgr_detach(g.dpp, detach_id, _RESMGR_DETACH_PATHNAME);
+    while (used < npre)
+        close(pre[used++]);
+    r.hold.hold_us = (uint32_t)(t4 - t0);
+    if (r.status == 0) {
+        r.hold.snap_us = (uint32_t)(t1 - t0);
+        r.hold.state_us = (uint32_t)(t2 - t1);
+        r.hold.detach_us = (uint32_t)(t3 - t2);
+        r.hold.rebind_us = (uint32_t)(t4 - t3);
+    }
+    bm_status_reply_t dr;
+    MsgSend(coid, &r, sizeof r, &dr, sizeof dr);   /* fails if it died: fine */
+    name_close(coid);
+    if (r.status == 0) {
+        LOG("handed off to pid %d: %u connection(s), clients held %u us "
+            "(snapshot %u, state %u, detach %u, re-bind %u); now standby",
+            m->pid, r.ocbs, r.hold.hold_us, r.hold.snap_us, r.hold.state_us,
+            r.hold.detach_us, r.hold.rebind_us);
+        if (fault.action != BFAULT_NONE && !strcmp(fault.phase, "out.standby")) {
+            pthread_t t;
+            pthread_create(&t, NULL, fault_later, "out.standby");
+            pthread_detach(t);
+        }
+    } else {
         LOG("handoff to pid %d failed: %s", m->pid, strerror(-r.status));
+    }
 }
 
-/* We are the incoming build (or a standby taking things back). */
-static void on_state(message_context_t *ctp, const bm_state_t *m)
+/* Become the owner from a snapshot: the outgoing build's (BM_STATE), or our
+ * own shadow's when the running build died (promotion). g.lock held. */
+static int become_owner_locked(const uint8_t *snap, size_t len)
 {
-    static uint8_t snap[BATON_STATE_MAX + 8192];
-    size_t len = m->hdr.len;
-    if (len > sizeof snap) {
-        reply_status(ctp, -E2BIG, 0);
-        return;
-    }
-    if (MsgRead(ctp->rcvid, snap, len, sizeof *m) != (ssize_t)len) {
-        reply_status(ctp, -EFAULT, 0);
-        return;
-    }
-
-    pthread_mutex_lock(&g.lock);
-    int rc = 0;
     if (g.role != R_INCOMING && g.role != R_STANDBY)
-        rc = -EBUSY;
-    if (rc == 0 && !g.map)
-        rc = dev_map();
+        return -EBUSY;
+    int rc = g.map ? 0 : dev_map();
     if (rc == 0) {
         struct import_ctx c = { snap_abi(snap, len), 0 };
-        void *fresh = calloc(1, g.drv->state_size ? g.drv->state_size : 1);
+        void *fresh = spare_state;
+        spare_state = NULL;
+        if (fresh)
+            memset(fresh, 0, g.drv->state_size ? g.drv->state_size : 1);
+        else
+            fresh = calloc(1, g.drv->state_size ? g.drv->state_size : 1);
         rc = fresh ? baton_snapshot_import(snap, len, g.drv, fresh, NULL, import_ocb, &c) : -ENOMEM;
         if (rc == 0) {
             free(g.state);
@@ -980,10 +1178,8 @@ static void on_state(message_context_t *ctp, const bm_state_t *m)
     }
     if (rc == 0)
         rc = path_attach();
-    if (rc == 0 && g.stage_id >= 0) {
-        resmgr_detach(g.dpp, g.stage_id, _RESMGR_DETACH_PATHNAME);
-        g.stage_id = -1;
-    }
+    if (rc == 0)
+        fault_point("in.attached");
     if (rc == 0) {
         if (g.shm_name[0])
             baton_dev_init_live(&g.dev, (volatile uint32_t *)((uint8_t *)g.map + g.dev_off), g.dev_size);
@@ -991,29 +1187,177 @@ static void on_state(message_context_t *ctp, const bm_state_t *m)
             baton_dev_init_live(&g.dev, g.map, g.dev_size);
         g.role = R_PRIMARY;
     }
+    return rc;
+}
+
+/* We are the incoming build (or a standby taking things back). */
+static void stage_detach(void)
+{
+    pthread_mutex_lock(&g.lock);
+    int id = g.role == R_PRIMARY ? g.stage_id : -1;
+    if (id >= 0)
+        g.stage_id = -1;
     pthread_mutex_unlock(&g.lock);
+    if (id >= 0)
+        resmgr_detach(g.dpp, id, _RESMGR_DETACH_PATHNAME);
+}
+
+static void on_state(message_context_t *ctp, const bm_state_t *m)
+{
+    uint8_t *snap = recv_snap;
+    size_t len = m->hdr.len;
+    if (len > sizeof recv_snap) {
+        reply_status(ctp, -E2BIG, 0);
+        return;
+    }
+    if (MsgRead(ctp->rcvid, snap, len, sizeof *m) != (ssize_t)len) {
+        reply_status(ctp, -EFAULT, 0);
+        return;
+    }
+    fault_point("in.state");
+
+    uint64_t t0 = now_us();
+    pthread_mutex_lock(&g.lock);
+    uint64_t t1 = now_us();
+    int rc = become_owner_locked(snap, len);
+    pthread_mutex_unlock(&g.lock);
+    VLOG("state: delivered after %llu us, lock wait %llu us, import + attach %llu us",
+         (unsigned long long)(t0 - m->sent_cc * 1000000ull / g.cps),
+         (unsigned long long)(t1 - t0), (unsigned long long)(now_us() - t1));
+    /* If the outgoing build died while we imported, we still own its final
+     * state and the pathname: keep serving (pull_from sees the error and
+     * checks our role). */
     reply_status(ctp, rc, 0);
     if (rc)
         LOG("state import failed: %s", strerror(-rc));
+    else
+        stage_detach();         /* after the reply: not part of the hold */
+}
+
+/* The result of the handoff we asked for, delivered by BM_DONE. */
+static struct {
+    pthread_mutex_t m;
+    pthread_cond_t  cv;
+    int             waiting, done;
+    bm_done_t       r;
+} hs = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, { { 0, 0, 0 }, 0, 0, { 0 } } };
+
+static void on_done(message_context_t *ctp, const bm_done_t *m)
+{
+    pthread_mutex_lock(&hs.m);
+    if (hs.waiting) {
+        hs.r = *m;
+        hs.done = 1;
+        pthread_cond_signal(&hs.cv);
+    }
+    pthread_mutex_unlock(&hs.m);
+    reply_status(ctp, 0, 0);
+}
+
+static int pid_alive(pid_t pid)
+{
+    return pid <= 0 || kill(pid, 0) == 0 || errno != ESRCH;
+}
+
+static pid_t name_pid(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot ? (pid_t)atoi(dot + 1) : 0;
 }
 
 /* Pull everything back from `owner` (live rollback) or from our peer on the
  * first takeover. Runs on a pool thread or the main thread, never holding
- * g.lock, so the owner's BM_STATE can reach another of our threads. */
-static int pull_from(const char *owner, uint32_t *hold_us, uint32_t *ocbs, uint32_t *total_us)
+ * g.lock, so the owner's BM_STATE can reach another of our threads. We are
+ * never reply-blocked on the owner while it works: it accepts at once and
+ * reports with BM_DONE, and we watch that it stays alive meanwhile. */
+#define PULL_TIMEOUT_US 3000000
+
+/* The handoff holds the clients, so it runs above them: the thread that
+ * asks for it, and through QNX's message-passing priority inheritance every
+ * thread that serves it in both builds (quiesce, state, done). */
+#define HANDOFF_PRIO_DEFAULT 55
+static int handoff_prio = HANDOFF_PRIO_DEFAULT;
+
+static int pull_from(const char *owner, bm_hold_t *hold, uint32_t *ocbs, uint32_t *total_us)
 {
+    pid_t opid = name_pid(owner);
+
+    /* Warm up our own receive path first. The first message a fresh build
+     * receives makes its thread pool grow, which costs milliseconds under
+     * emulation; that must not be BM_STATE, which arrives inside the hold. */
+    int self = name_open(g.name, 0);
+    if (self >= 0) {
+        bm_hdr_t ping = { BM_PING, 0, 0 };
+        bm_status_reply_t pr;
+        for (int i = 0; i < 2; i++)
+            MsgSend(self, &ping, sizeof ping, &pr, sizeof pr);
+        name_close(self);
+    }
+
     int coid = name_open(owner, 0);
     if (coid < 0)
         return -errno;
-    bm_quiesce_t q = { { BM_QUIESCE, 0, 0 }, getpid(), { 0 } };
+    bm_quiesce_t q;
+    memset(&q, 0, sizeof q);
+    q.hdr.type = BM_QUIESCE;
+    q.pid = getpid();
     strlcpy(q.name, g.name, sizeof q.name);
-    bm_quiesce_reply_t r = { -EIO, 0, 0 };
+    if (g.stage_id >= 0)
+        strlcpy(q.stage, g.stage, sizeof q.stage);
+
+    pthread_mutex_lock(&hs.m);
+    hs.waiting = 1;
+    hs.done = 0;
+    pthread_mutex_unlock(&hs.m);
+
+    int policy;
+    struct sched_param saved, hi;
+    int boosted = pthread_getschedparam(pthread_self(), &policy, &saved) == EOK &&
+                  saved.sched_priority < handoff_prio;
+    if (boosted) {
+        hi = saved;
+        hi.sched_priority = handoff_prio;
+        boosted = pthread_setschedparam(pthread_self(), SCHED_FIFO, &hi) == EOK;
+    }
+
+    bm_status_reply_t acc = { -EIO, 0 };
     uint64_t t0 = now_us();
-    int rc = MsgSend(coid, &q, sizeof q, &r, sizeof r) < 0 ? -errno : r.status;
-    uint64_t t1 = now_us();
+    int rc = MsgSend(coid, &q, sizeof q, &acc, sizeof acc) < 0 ? -errno : acc.status;
     name_close(coid);
-    if (hold_us)
-        *hold_us = r.hold_us;
+
+    unsigned spins = 0;
+    pthread_mutex_lock(&hs.m);
+    while (rc == 0 && !hs.done) {
+        spins++;
+        /* 20 ms steps, so a dead owner is noticed; the condvar uses the
+         * default clock, CLOCK_REALTIME (only the step length matters) */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 20000000;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&hs.cv, &hs.m, &ts);
+        if (hs.done)
+            break;
+        if (!pid_alive(opid))
+            rc = -ESRCH;
+        else if (now_us() - t0 > PULL_TIMEOUT_US)
+            rc = -ETIMEDOUT;
+    }
+    if (rc == 0)
+        rc = hs.r.status;
+    bm_done_t r = hs.r;
+    hs.waiting = 0;
+    pthread_mutex_unlock(&hs.m);
+    uint64_t t1 = now_us();
+    if (boosted)
+        pthread_setschedparam(pthread_self(), policy, &saved);
+    VLOG("pull: %u waits, %llu us", spins, (unsigned long long)(t1 - t0));
+
+    if (hold)
+        *hold = r.hold;
     if (ocbs)
         *ocbs = r.ocbs;
     if (total_us)
@@ -1038,23 +1382,31 @@ static void on_takeback(message_context_t *ctp, const bm_simple_t *m)
         reply_status(ctp, -EIO, 0);
         return;
     }
-    uint32_t hold = 0, n = 0, total = 0;
+    bm_hold_t hold = { 0 };
+    uint32_t n = 0, total = 0;
     int rc = pull_from(m->name, &hold, &n, &total);
     if (rc == 0) {
         pthread_mutex_lock(&g.lock);
         transferred_free_locked();
         pthread_mutex_unlock(&g.lock);
     }
-    reply_status(ctp, rc, hold);
+    reply_status(ctp, rc, hold.hold_us);
     LOG(rc == 0 ? "took everything back (%u connection(s), clients held %u us)"
-                : "take-back failed", n, hold);
+                : "take-back failed", n, hold.hold_us);
 }
 
 static void on_resume(message_context_t *ctp)
 {
-    pthread_mutex_lock(&g.lock);
+    if (lock_timed(200) != EOK) {
+        reply_status(ctp, -EBUSY, 0);   /* batond asks again */
+        return;
+    }
     int rc = 0;
     if (g.role != R_STANDBY) {
+        /* still serving: the push failed before we handed over. A shadow
+         * whose reader died stops here too. */
+        if (g.role == R_PRIMARY)
+            shadow_stop_locked();
         rc = -EAGAIN;
     } else {
         if (!g.map)
@@ -1104,7 +1456,10 @@ static void transferred_free_locked(void)
 
 static void on_retire(message_context_t *ctp)
 {
-    pthread_mutex_lock(&g.lock);
+    if (lock_timed(500) != EOK) {
+        reply_status(ctp, -EBUSY, 0);
+        return;
+    }
     if (g.role == R_STANDBY) {
         g.role = R_RETIRED;
         dev_unmap();
@@ -1130,9 +1485,15 @@ static int msg_handler(message_context_t *ctp, int code, unsigned flags, void *h
     case BM_SHADOW_END:   on_shadow_end(ctp); break;
     case BM_QUIESCE:      on_quiesce(ctp, msg); break;
     case BM_STATE:        on_state(ctp, msg); break;
+    case BM_DONE:         on_done(ctp, msg); break;
+    case BM_PING:         reply_status(ctp, 0, 0); break;
     case BM_TAKEBACK:     on_takeback(ctp, msg); break;
     case BM_RESUME:       on_resume(ctp); break;
     case BM_RETIRE:       on_retire(ctp); break;
+    case BM_FAULT:
+        fault_arm(((const bm_simple_t *)msg)->name);
+        reply_status(ctp, 0, 0);
+        break;
     case BM_WATCH_END:
         g.watch = 0;
         reply_status(ctp, 0, 0);
@@ -1176,6 +1537,8 @@ static void hello(int takeover)
 
 /* ---------------------------------------------------- incoming build */
 
+static char ring_shm[BATON_MAX_NAME];
+
 static int shadow_open(int coid, baton_shadow_t *sh, baton_ring_t **ring, size_t *ring_bytes)
 {
     static uint8_t buf[sizeof(bm_shadow_begin_reply_t) + BATON_STATE_MAX + 8192];
@@ -1188,6 +1551,7 @@ static int shadow_open(int coid, baton_shadow_t *sh, baton_ring_t **ring, size_t
     int rc = baton_shadow_load(sh, buf + sizeof *r, r->snap_len);
     if (rc)
         return rc;
+    strlcpy(ring_shm, r->shm, sizeof ring_shm);
     int fd = shm_open(r->shm, O_RDWR, 0);
     if (fd < 0)
         return -errno;
@@ -1234,6 +1598,63 @@ static int report(const baton_shadow_t *sh, uint32_t overflow, bm_decision_t *d)
     return 0;
 }
 
+static void tell_cutover(uint32_t flags, const bm_hold_t *hold, uint32_t total, uint32_t n)
+{
+    if (g.batond < 0)
+        return;
+    bm_cutover_t c;
+    memset(&c, 0, sizeof c);
+    c.hdr.type = BM_CUTOVER;
+    c.push_id = g.push_id;
+    c.handoff_us = total;
+    c.ocbs = n;
+    c.flags = flags;
+    if (hold)
+        c.hold = *hold;
+    bm_status_reply_t r;
+    MsgSend(g.batond, &c, sizeof c, &r, sizeof r);
+}
+
+static int peer_alive(void)
+{
+    return pid_alive(name_pid(g.peer));
+}
+
+/* The running build died before it handed over. Everything it did until
+ * then reached us through the shadow ring, so the state we rebuilt by
+ * replay is its state: become the owner from it. Its clients' records wait
+ * here for their relays to re-bind (DCMD_BATON_ADOPT); clients connected to
+ * it directly must reopen, as after any driver crash. */
+static int promote(baton_shadow_t *sh, baton_ring_t *ring)
+{
+    static uint8_t snap[BATON_STATE_MAX + 8192];
+    baton_rec_t rec;
+    if (ring)
+        while (baton_ring_pop(ring, &rec))
+            baton_shadow_step(sh, &rec);
+    if (sh->diverged) {
+        LOG("cannot promote: the shadow diverged (%s)", sh->first_div);
+        return -ECANCELED;
+    }
+    size_t len = 0;
+    int rc = baton_shadow_export(sh, snap, sizeof snap, &len);
+    if (rc == 0) {
+        pthread_mutex_lock(&g.lock);
+        rc = become_owner_locked(snap, len);
+        pthread_mutex_unlock(&g.lock);
+        if (rc == 0)
+            stage_detach();
+    }
+    if (ring_shm[0])
+        shm_unlink(ring_shm);       /* its owner is gone */
+    if (rc == 0)
+        LOG("promoted: now serving %s from the state rebuilt by replaying %llu ops",
+            g.path, (unsigned long long)sh->replayed);
+    else
+        LOG("promotion failed: %s", strerror(-rc));
+    return rc;
+}
+
 static int incoming_run(void)
 {
     int coid = name_open(g.peer, 0);
@@ -1243,12 +1664,16 @@ static int incoming_run(void)
     }
 
     bm_decision_t d = { DECIDE_GO, 0, "" };
+    baton_shadow_t sh;
+    memset(&sh, 0, sizeof sh);
+    int have_shadow = 0;
+    baton_ring_t *ring = NULL;
+    size_t ring_bytes = 0;
+
     if (!g.no_shadow) {
-        baton_shadow_t sh;
         baton_shadow_init(&sh, g.drv);
+        have_shadow = 1;
         sh.relax = g.relax;
-        baton_ring_t *ring = NULL;
-        size_t ring_bytes = 0;
         int rc = shadow_open(coid, &sh, &ring, &ring_bytes);
         if (rc) {
             LOG("shadow start failed: %s", strerror(-rc));
@@ -1261,6 +1686,8 @@ static int incoming_run(void)
             baton_rec_t rec;
             while (baton_ring_pop(ring, &rec))
                 baton_shadow_step(&sh, &rec);
+            if (sh.replayed >= 100)
+                fault_point("in.shadow");
             uint32_t overflow = atomic_load(&ring->overflow);
             if (overflow) {
                 /* we fell behind: start over from a fresh snapshot */
@@ -1282,44 +1709,87 @@ static int incoming_run(void)
             }
             usleep(2000);
         }
-        shadow_close(coid, &ring, ring_bytes);
         LOG("shadow done: %llu ops replayed, %llu diverged%s%s",
             (unsigned long long)sh.replayed, (unsigned long long)sh.diverged,
             sh.first_div[0] ? ": " : "", sh.first_div);
-        baton_shadow_free(&sh);
-        if (rc) {
+        if (rc || d.decision == DECIDE_ABORT) {
+            shadow_close(coid, &ring, ring_bytes);
+            baton_shadow_free(&sh);
             name_close(coid);
-            return rc;
+            if (rc)
+                return rc;
+            LOG("upgrade refused: %s", d.reason);
+            return -ECANCELED;
         }
+        /* GO or PROMOTE: keep the ring mapped. The outgoing build stops
+         * recording when it takes its lock for the handoff; if it dies
+         * before handing over, the ops still in the ring finish our copy of
+         * its state. */
     } else if (g.batond >= 0) {
         baton_shadow_t none;
         memset(&none, 0, sizeof none);
         report(&none, 0, &d);
         if (d.decision == DECIDE_CONTINUE)
             d.decision = DECIDE_GO;
+        if (d.decision != DECIDE_GO) {
+            name_close(coid);
+            LOG("upgrade refused: %s", d.reason);
+            return -ECANCELED;
+        }
     }
     name_close(coid);
 
-    if (d.decision != DECIDE_GO) {
-        LOG("upgrade refused: %s", d.reason);
-        return -ECANCELED;
+    bm_hold_t hold = { 0 };
+    uint32_t n = 0, total = 0, flags = 0;
+    int rc;
+    if (d.decision == DECIDE_PROMOTE) {
+        LOG("the running build died during shadow; promoting");
+        rc = promote(&sh, ring);
+        flags = CUTOVER_PROMOTED;
+    } else {
+        fault_point("in.pull");
+        rc = pull_from(g.peer, &hold, &n, &total);
+        if (rc) {
+            pthread_mutex_lock(&g.lock);
+            int owner = (g.role == R_PRIMARY);
+            pthread_mutex_unlock(&g.lock);
+            if (owner) {
+                /* it handed over its state and pathname, then died */
+                LOG("the running build died after handing over (%s); keeping ownership",
+                    strerror(-rc));
+                rc = 0;
+            } else if (have_shadow && !peer_alive()) {
+                LOG("the running build died during the handoff (%s); promoting",
+                    strerror(-rc));
+                rc = promote(&sh, ring);
+                flags = CUTOVER_PROMOTED;
+            } else if (ring) {
+                /* it is alive and kept everything: stop its recording */
+                int c2 = name_open(g.peer, 0);
+                if (c2 >= 0) {
+                    shadow_close(c2, &ring, ring_bytes);
+                    name_close(c2);
+                }
+            }
+        }
     }
-
-    uint32_t hold = 0, n = 0, total = 0;
-    int rc = pull_from(g.peer, &hold, &n, &total);
+    if (ring) {
+        munmap(ring, ring_bytes);
+        ring = NULL;
+    }
+    if (have_shadow)
+        baton_shadow_free(&sh);
     if (rc) {
         LOG("handoff failed: %s", strerror(-rc));
         return rc;
     }
+    fault_point("in.cutover");
     g.budget_us = d.budget_us;
+    g.watch_writes = 0;
     g.watch = d.budget_us > 0;
-    LOG("now serving %s (%u connection(s) moved, clients held %u us)", g.path, n, hold);
-
-    if (g.batond >= 0) {
-        bm_cutover_t c = { { BM_CUTOVER, 0, 0 }, g.push_id, hold, n };
-        bm_status_reply_t r;
-        MsgSend(g.batond, &c, sizeof c, &r, sizeof r);
-    }
+    if (!(flags & CUTOVER_PROMOTED))
+        LOG("now serving %s (%u connection(s) moved, clients held %u us)", g.path, n, hold.hold_us);
+    tell_cutover(flags, &hold, total, n);
     return 0;
 }
 
@@ -1329,7 +1799,7 @@ void baton_usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s --path /dev/NAME (--shm NAME | --phys ADDR) [--offset N] --size N\n"
-        "          [--threads N] [-v]\n"
+        "          [--threads N] [--handoff-prio N (default 55)] [-v]\n"
         "       started by batond for a live upgrade:\n"
         "          ... --takeover CHANNEL --push ID [--no-shadow] [--relax-output]\n",
         prog);
@@ -1356,6 +1826,7 @@ static int parse_args(int argc, char **argv)
             else if (!strcmp(a, "--no-shadow"))   { g.no_shadow = 1; }
             else if (!strcmp(a, "--relax-output")){ g.relax |= BRELAX_OUTPUT; }
             else if (!strcmp(a, "--threads") && v){ i++; }
+            else if (!strcmp(a, "--handoff-prio") && v) { handoff_prio = atoi(v); i++; }
             else { baton_usage(g.prog); return -1; }
         }
         if (devopt) {
@@ -1387,10 +1858,21 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
     if (parse_args(argc, argv))
         return 1;
     int takeover = g.peer[0] != 0;
+    const char *fs = getenv("BATON_FAULT");
+    if (fs && *fs)
+        fault_arm(fs);
 
     g.state = calloc(1, drv->state_size ? drv->state_size : 1);
     if (!g.state)
         return 1;
+    /* fault in now what the handoff will touch, not during the hold */
+    memset(hand_snap, 0, sizeof hand_snap);
+    memset(recv_snap, 0, sizeof recv_snap);
+    if (takeover) {
+        spare_state = calloc(1, drv->state_size ? drv->state_size : 1);
+        if (spare_state)
+            memset(spare_state, 0, drv->state_size ? drv->state_size : 1);
+    }
 
     g.dpp = dispatch_create();
     if (!g.dpp) {
@@ -1445,12 +1927,11 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
          * present when the thread pool starts; a later resmgr_attach() with a
          * larger message size fails with EINVAL. Register a staging path with
          * the same attributes now; it is dropped once we own the real path. */
-        char stage[BATON_MAX_PATH];
-        snprintf(stage, sizeof stage, "/dev/baton/%s.%d", drv->name, getpid());
-        g.stage_id = resmgr_attach(g.dpp, &g.rattr, stage, _FTYPE_ANY, 0,
+        snprintf(g.stage, sizeof g.stage, "/dev/baton/%s.%d", drv->name, getpid());
+        g.stage_id = resmgr_attach(g.dpp, &g.rattr, g.stage, _FTYPE_ANY, 0,
                                    &g.cf, &g.io, &g.attr);
         if (g.stage_id < 0) {
-            LOG("resmgr_attach(%s): %s", stage, strerror(errno));
+            LOG("resmgr_attach(%s): %s", g.stage, strerror(errno));
             return 1;
         }
     }
@@ -1463,16 +1944,20 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
     pa.unblock_func = dispatch_unblock;
     pa.handler_func = dispatch_handler;
     pa.context_free = dispatch_context_free;
-    pa.lo_water = 2;
-    pa.increment = 1;
-    pa.hi_water = 4;
-    pa.maximum = 8;
+    /* Enough idle threads that a handoff message never waits for one to be
+     * created: thread creation inside the hold costs clients time. */
+    pa.lo_water = 4;
+    pa.increment = 2;
+    pa.hi_water = 10;
+    pa.maximum = 16;
     thread_pool_t *tp = thread_pool_create(&pa, 0);
     if (!tp || thread_pool_start(tp) == -1) {
         LOG("thread pool: %s", strerror(errno));
         return 1;
     }
 
+    if (takeover)
+        fault_point("in.boot");
     hello(takeover);
     LOG("%s %s on %s (abi %u)", takeover ? "incoming build for" : "serving",
         drv->version, g.path, drv->abi);

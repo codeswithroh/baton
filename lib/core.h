@@ -153,6 +153,21 @@ void baton_shadow_free(baton_shadow_t *sh);
 int  baton_shadow_load(baton_shadow_t *sh, const uint8_t *snap, size_t len);
 /* Replay one record. Returns BDIV_NONE or the first divergence found. */
 enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec);
+/* Snapshot of the shadow's own state and connections, for promotion. */
+int  baton_shadow_export(const baton_shadow_t *sh, uint8_t *buf, size_t cap, size_t *len);
+
+/* ---------------------------------------------------- fault injection */
+
+/* "in.<phase>:<action>" or "out.<phase>:<action>", action kill | exit |
+ * stall=MS. Used only by the chaos tests (batond -F). */
+enum { BFAULT_NONE = 0, BFAULT_KILL, BFAULT_EXIT, BFAULT_STALL };
+typedef struct baton_fault {
+    char     phase[24];
+    int      action;
+    uint32_t ms;
+} baton_fault_t;
+/* 0 (an empty spec disarms) or -EINVAL. */
+int baton_fault_parse(const char *spec, baton_fault_t *f);
 
 /* --------------------------------------------------------- snapshots */
 

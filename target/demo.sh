@@ -5,6 +5,7 @@
 #   ./demo.sh [HOST_IP]      default 10.0.2.2, the host as seen from QEMU
 #   RATE=200 ./demo.sh       control rate in Hz (default 1000); use a lower
 #                            rate on an emulated (TCG) target
+#   CHAOS=1 ./demo.sh        allow fault injection, for ./chaos.sh
 #
 # SPDX-License-Identifier: Apache-2.0
 
@@ -17,7 +18,9 @@ GUST=${GUST:-3}            # seconds between wind gusts; 0 = calm
 slay -f batond plant imu balance motor-1.0.0 motor-2.0.0 motor-2.0.1-bad \
      motor-2.0.2-slow motor-2.0.3-crash 2>/dev/null
 
-"$D/batond" -t "$T" &
+if [ "${CHAOS:-0}" = 1 ]; then F=-F; else F=; fi
+rm -f /dev/shmem/balance.stat /dev/shmem/plant.stat
+"$D/batond" -t "$T" $F &
 sleep 1
 "$D/plant" -t "$T" -l 7778 -r "$RATE" -g "$GUST" &
 sleep 1
@@ -29,3 +32,4 @@ sleep 1
 "$D/baton" ls
 echo
 echo "pendulum is balancing. try:  $D/scenario.sh good | bad | slow | crash | soak"
+[ -n "$F" ] && echo "fault injection is on: $D/chaos.sh"

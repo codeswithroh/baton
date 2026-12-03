@@ -30,7 +30,7 @@ deploy)
     # shellcheck disable=SC2086
     scp $OPTS -P "$PORT" "$b/motor-1.0.0" "$b/motor-2.0.0" "$b/motor-2.0.1-bad" \
         "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/imu" "$b/batond" "$b/baton" \
-        "$b/plant" "$b/balance" "$REPO/target/demo.sh" "$REPO/target/scenario.sh" \
+        "$b/plant" "$b/balance" "$REPO/target/demo.sh" "$REPO/target/scenario.sh" "$REPO/target/chaos.sh" \
         root@127.0.0.1:/data/baton/
     echo "deployed to /data/baton"
     ;;

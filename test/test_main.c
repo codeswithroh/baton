@@ -5,6 +5,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,6 +205,7 @@ static void test_bad_build_drops_pendulum(void)
 typedef struct shadow_result {
     uint64_t replayed, diverged, skipped, gaps;
     char first[160];
+    int promote_ok;     /* the shadow's export equals the live state */
 } shadow_result_t;
 
 /* Run the live build for `cycles` with the pendulum disturbed, snapshot it
@@ -257,6 +259,24 @@ static shadow_result_t run_shadow(const baton_driver_t *live, const baton_driver
     baton_rec_t rec;
     while (baton_ring_pop(ring, &rec))
         baton_shadow_step(&sh, &rec);
+    /* hot-standby promotion: what the shadow rebuilt must be exactly what
+     * the live build would have handed over at this moment */
+    {
+        static uint8_t a[BATON_STATE_MAX], b[BATON_STATE_MAX];
+        size_t alen = 0, blen = 0;
+        baton_tlv_w w = { a, sizeof a, 0, 0 };
+        baton_snapshot_begin(&w, live, r.motor_state);
+        baton_snapshot_add_ocb(&w, 7, 0, r.motor_ocb, live->ocb_size);
+        alen = w.len;
+        int erc = baton_shadow_export(&sh, b, sizeof b, &blen);
+        void *sa = calloc(1, candidate->state_size), *sb = calloc(1, candidate->state_size);
+        int ia = baton_snapshot_import(a, alen, candidate, sa, NULL, NULL, NULL);
+        int ib = baton_snapshot_import(b, blen, candidate, sb, NULL, NULL, NULL);
+        res.promote_ok = erc == 0 && ia == 0 && ib == 0 && sh.nocbs == 1 && sh.ocbs[0].id == 7 &&
+                         memcmp(sa, sb, candidate->state_size) == 0;
+        free(sa);
+        free(sb);
+    }
     res.replayed = sh.replayed;
     res.diverged = sh.diverged;
     res.skipped = sh.skipped;
@@ -281,6 +301,7 @@ static void test_shadow(void)
     s = run_shadow(&motor_driver_v1, &motor_driver_v2, 3000, 500, 0.12);
     CHECK(s.replayed > 2000 && s.diverged == 0, "diverged %llu: %s",
           (unsigned long long)s.diverged, s.first);
+    CHECK(s.promote_ok, "shadow export differs from the live state (promotion would lose state)");
 
     printf("shadow 1.0.0 -> 2.0.1-bad (units bug): refuse\n");
     s = run_shadow(&motor_driver_v1, &motor_driver_v3, 3000, 500, 0.12);
@@ -361,6 +382,21 @@ static void test_snapshot_abi(void)
     rig_free(&r);
 }
 
+static void test_fault_spec(void)
+{
+    printf("fault specs\n");
+    baton_fault_t f;
+    CHECK(baton_fault_parse("in.shadow:kill", &f) == 0 && f.action == BFAULT_KILL &&
+          !strcmp(f.phase, "in.shadow"), "in.shadow:kill");
+    CHECK(baton_fault_parse("out.quiesce:stall=600", &f) == 0 && f.action == BFAULT_STALL &&
+          f.ms == 600 && !strcmp(f.phase, "out.quiesce"), "out.quiesce:stall=600");
+    CHECK(baton_fault_parse("", &f) == 0 && f.action == BFAULT_NONE, "empty disarms");
+    CHECK(baton_fault_parse("shadow:kill", &f) == -EINVAL, "side is required");
+    CHECK(baton_fault_parse("in.shadow:stall=", &f) == -EINVAL, "stall needs ms");
+    CHECK(baton_fault_parse("in.shadow:explode", &f) == -EINVAL && f.action == BFAULT_NONE, "unknown action");
+    CHECK(baton_fault_parse("in.a-very-long-phase-name-here:kill", &f) == -EINVAL, "long phase");
+}
+
 int main(void)
 {
     test_tlv();
@@ -370,6 +406,7 @@ int main(void)
     test_shadow();
     test_imu_shadow();
     test_snapshot_abi();
+    test_fault_spec();
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

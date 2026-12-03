@@ -6,6 +6,10 @@
  *                          [--budget-us N] [--max-misses N]
  *                          [--no-shadow] [--relax-output]
  *   baton log                       follow every event
+ *   baton note KIND TEXT            add a line to the audit log (scripts)
+ *
+ * Chaos tests only (batond -F): push ... --fault SPEC, where SPEC is
+ * in.<step>:<kill|exit|stall=MS> or out.<step>:..., see target/chaos.sh.
  *
  * `push` blocks until the upgrade is committed, refused or rolled back and
  * exits 0, 2, 3 (or 4 on failure), so scripts and CI can gate on it.
@@ -109,6 +113,7 @@ static int cmd_push(int coid, int argc, char **argv)
         else if (!strcmp(a, "--watch-ms") && v)     { m.watch_ms = (uint32_t)atoi(v); i++; }
         else if (!strcmp(a, "--budget-us") && v)    { m.budget_us = (uint32_t)atoi(v); i++; }
         else if (!strcmp(a, "--max-misses") && v)   { m.max_violations = (uint32_t)atoi(v); i++; }
+        else if (!strcmp(a, "--fault") && v)        { strlcpy(m.fault, v, sizeof m.fault); i++; }
         else {
             fprintf(stderr, "baton push: unknown option %s\n", a);
             return 4;
@@ -129,7 +134,7 @@ static int cmd_push(int coid, int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: baton ls | push PATH BINARY [options] | log\n");
+        fprintf(stderr, "usage: baton ls | push PATH BINARY [options] | log | note KIND TEXT\n");
         return 4;
     }
     int coid = connect_batond();
@@ -139,6 +144,14 @@ int main(int argc, char **argv)
         return cmd_push(coid, argc - 2, argv + 2);
     if (!strcmp(argv[1], "log"))
         return follow(coid, 0);
+    if (!strcmp(argv[1], "note") && argc >= 4) {
+        bm_note_t n;
+        memset(&n, 0, sizeof n);
+        n.hdr.type = BM_NOTE;
+        strlcpy(n.kind, argv[2], sizeof n.kind);
+        strlcpy(n.text, argv[3], sizeof n.text);
+        return MsgSend(coid, &n, sizeof n, NULL, 0) < 0 ? 4 : 0;
+    }
     fprintf(stderr, "baton: unknown command %s\n", argv[1]);
     return 4;
 }

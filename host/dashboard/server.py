@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 clients = []
 clients_lock = threading.Lock()
 last_registry = None
-recent_events = collections.deque(maxlen=300)
+recent_events = collections.deque(maxlen=600)
 
 
 def broadcast(line):
@@ -40,7 +40,7 @@ def broadcast(line):
         return
     if msg.get("type") == "registry":
         last_registry = line
-    elif msg.get("type") == "event":
+    elif msg.get("type") in ("event", "handoff"):
         recent_events.append(line)
     with clients_lock:
         for q in list(clients):
@@ -157,6 +157,12 @@ class Demo:
         broadcast(json.dumps({"src": "batond", "type": "event", "push": push, "kind": kind,
                               "t": int((time.time() - self.t0) * 1000), "text": text}))
 
+    def handoff(self, push, what, us):
+        broadcast(json.dumps({"src": "batond", "type": "handoff", "push": push, "what": what,
+                              "t": int((time.time() - self.t0) * 1000), "hold_us": us,
+                              "snap_us": us // 6, "state_us": us // 2, "detach_us": us // 12,
+                              "rebind_us": us - us // 6 - us // 2 - us // 12, "prebound": 1}))
+
     def reg(self, rows):
         broadcast(json.dumps({"src": "batond", "type": "registry", "drivers": [
             {"path": p, "driver": d, "version": v, "pid": pid, "role": r} for p, d, v, pid, r in rows]}))
@@ -193,6 +199,7 @@ class Demo:
             time.sleep(2)
             self.ev(push, "shadow", "shadow clean: 2000 ops replayed, 0 diverged; handing over")
             self.ev(push, "cutover", "cutover: 2.0.0 owns /dev/motor0; 1 connection(s) moved; clients held 41 us")
+            self.handoff(push, "cutover", 41)
             self.ev(push, "cutover", "watching 2.0.0 for 5000 ms (budget 500 us per op); 1.0.0 on standby")
             self.reg([imu, ("/dev/motor0", "motor", "2.0.0", 4200, "owner"),
                       ("/dev/motor0", "motor", "1.0.0", 4102, "standby")])

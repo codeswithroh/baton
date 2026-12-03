@@ -24,9 +24,11 @@ enum bm_type {
     /* incoming driver -> outgoing driver */
     BM_SHADOW_BEGIN,        /* reply: bm_shadow_begin_reply_t + snapshot */
     BM_SHADOW_END,
-    BM_QUIESCE,             /* reply: bm_quiesce_reply_t */
+    BM_QUIESCE,             /* reply at once: bm_status_reply_t (accepted) */
     /* outgoing driver -> incoming driver (while handling BM_QUIESCE) */
     BM_STATE,               /* bm_state_t + snapshot */
+    BM_DONE,                /* bm_done_t: how the handoff ended */
+    BM_PING,                /* bm_hdr_t; reply bm_status_reply_t */
     /* batond -> drivers */
     BM_TAKEBACK,            /* standby pulls everything back from the owner */
     BM_RESUME,              /* owner died: standby resumes from its snapshot */
@@ -36,6 +38,9 @@ enum bm_type {
     BM_PUSH,
     BM_WAIT,
     BM_LIST,
+    BM_NOTE,                /* cli -> batond: put a line in the audit log */
+    /* batond -> driver, chaos tests only (batond -F) */
+    BM_FAULT,               /* bm_simple_t, name = fault spec ("" disarms) */
     BM_LAST
 };
 
@@ -75,7 +80,9 @@ typedef struct bm_shadow_report {
     char     first_div[160];
 } bm_shadow_report_t;
 
-enum { DECIDE_CONTINUE = 0, DECIDE_GO, DECIDE_ABORT };
+/* PROMOTE: the running build died while we shadowed it; become the owner
+ * from the state rebuilt by replay */
+enum { DECIDE_CONTINUE = 0, DECIDE_GO, DECIDE_ABORT, DECIDE_PROMOTE };
 
 typedef struct bm_decision {
     uint32_t decision;
@@ -83,11 +90,26 @@ typedef struct bm_decision {
     char     reason[200];
 } bm_decision_t;
 
+/* Where the clients-held time goes, measured by the outgoing build while it
+ * holds its lock. */
+typedef struct bm_hold {
+    uint32_t hold_us;           /* total: lock taken .. lock released */
+    uint32_t snap_us;           /* export state + connections */
+    uint32_t state_us;          /* BM_STATE round trip: import + path attach */
+    uint32_t detach_us;         /* give up the pathname */
+    uint32_t rebind_us;         /* re-bind our clients' connections */
+    uint32_t prebound;          /* connections re-bound over pre-opened fds */
+} bm_hold_t;
+
+enum { CUTOVER_PROMOTED = 1u << 0 };
+
 typedef struct bm_cutover {
-    bm_hdr_t hdr;
-    uint32_t push_id;
-    uint32_t handoff_us;        /* QUIESCE sent .. reply received */
-    uint32_t ocbs;              /* connections that moved */
+    bm_hdr_t  hdr;
+    uint32_t  push_id;
+    uint32_t  handoff_us;       /* QUIESCE sent .. reply received */
+    uint32_t  ocbs;             /* connections that moved */
+    uint32_t  flags;            /* CUTOVER_* */
+    bm_hold_t hold;
 } bm_cutover_t;
 
 /* --------------------------------------------------- driver <-> driver */
@@ -108,17 +130,24 @@ typedef struct bm_quiesce {
     bm_hdr_t hdr;
     int32_t  pid;
     char     name[BATON_MAX_NAME];      /* incoming's channel, for BM_STATE */
+    char     stage[BATON_MAX_PATH];     /* incoming's staging path, or "" */
 } bm_quiesce_t;
 
-typedef struct bm_quiesce_reply {
-    int32_t  status;
-    uint32_t hold_us;           /* time the outgoing held its clients */
-    uint32_t ocbs;
-} bm_quiesce_reply_t;
+/* BM_QUIESCE is answered at once, and the result follows as BM_DONE, so no
+ * thread of the incoming build is ever reply-blocked on the outgoing one
+ * while the outgoing one is reply-blocked on it (BM_STATE): either side can
+ * then be killed at any point without wedging the other. */
+typedef struct bm_done {
+    bm_hdr_t  hdr;
+    int32_t   status;
+    uint32_t  ocbs;
+    bm_hold_t hold;
+} bm_done_t;
 
 typedef struct bm_state {
     bm_hdr_t hdr;
     int32_t  from_pid;
+    uint64_t sent_cc;           /* ClockCycles() at send, for latency logs */
     /* followed by hdr.len bytes of snapshot */
 } bm_state_t;
 
@@ -149,7 +178,14 @@ typedef struct bm_push {
     uint32_t watch_ms;
     uint32_t budget_us;
     uint32_t max_violations;
+    char     fault[BATON_MAX_NAME];     /* chaos tests: fault spec, or "" */
 } bm_push_t;
+
+typedef struct bm_note {
+    bm_hdr_t hdr;
+    char     kind[16];
+    char     text[200];
+} bm_note_t;
 
 typedef struct bm_push_reply {
     int32_t  status;

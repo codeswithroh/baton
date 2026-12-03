@@ -12,7 +12,9 @@
  * 10 ms tick arrive as pulses, so nothing here ever polls. Every decision is
  * written to slog2 (buffer set "batond") as an audit trail.
  *
- * usage: batond [-t HOST:PORT] [-v]     -t: send events as UDP JSON lines
+ * usage: batond [-t HOST:PORT] [-F] [-v]
+ *   -t  send events as UDP JSON lines (dashboard)
+ *   -F  allow fault injection (chaos tests); never on a production system
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -48,6 +50,7 @@ typedef struct entry {
     int      used;
     int      role;
     pid_t    pid;
+    int      scoid;         /* its connection to us: a disconnect means it died */
     uint32_t abi;
     char     path[BATON_MAX_PATH];
     char     name[BATON_MAX_NAME];
@@ -63,6 +66,14 @@ static entry_t *reg_find_pid(pid_t pid)
 {
     for (int i = 0; i < MAX_ENTRIES; i++)
         if (reg[i].used && reg[i].pid == pid)
+            return &reg[i];
+    return NULL;
+}
+
+static entry_t *reg_find_scoid(int scoid)
+{
+    for (int i = 0; i < MAX_ENTRIES; i++)
+        if (reg[i].used && reg[i].scoid == scoid)
             return &reg[i];
     return NULL;
 }
@@ -88,7 +99,15 @@ static entry_t *reg_alloc(void)
 
 /* -------------------------------------------------------------- pushes */
 
-enum pstate { P_SPAWNED = 1, P_SHADOW, P_WATCH, P_DONE };
+/* RECOVER: the incoming build died before it reported cutover; batond asks
+ * the outgoing build to resume until it answers (it may have handed over) */
+enum pstate { P_SPAWNED = 1, P_SHADOW, P_WATCH, P_RECOVER, P_DONE };
+
+/* After GO the handoff must report cutover within this time, or the
+ * incoming build is killed, which unblocks the outgoing one. */
+#define HANDOFF_DEADLINE_MS 500
+/* An incoming build that stops reporting during shadow is killed. */
+#define REPORT_TIMEOUT_MS   2000
 
 typedef struct push {
     int         used;
@@ -100,9 +119,12 @@ typedef struct push {
     pid_t       outgoing;
     char        in_version[32], out_version[32];
     uint64_t    t_start, t_shadow, t_cutover, t_last_report, t_last_progress;
+    uint64_t    t_go, t_recover;
     uint64_t    replayed, diverged;
     uint32_t    violations;
     uint32_t    worst_us;
+    int         owner_lost;     /* outgoing died during shadow: promote */
+    char        out_name[BATON_MAX_NAME];
 } push_t;
 
 #define MAX_PUSHES 16
@@ -162,6 +184,7 @@ static int nwaiters;
 
 static uint64_t t0_ms;
 static int verbose;
+static int chaos_ok;
 static slog2_buffer_t audit;
 static int udp = -1;
 static struct sockaddr_in udp_to;
@@ -240,6 +263,19 @@ static void send_registry(void)
         first = 0;
     }
     snprintf(line + n, sizeof line - n, "]}\n");
+    udp_send(line);
+}
+
+/* One handoff's hold window, for the dashboard's late-cycle attribution. */
+static void send_handoff(push_t *p, const char *what, const bm_hold_t *h)
+{
+    char line[400];
+    snprintf(line, sizeof line,
+             "{\"src\":\"batond\",\"type\":\"handoff\",\"t\":%u,\"push\":%u,\"what\":\"%s\","
+             "\"hold_us\":%u,\"snap_us\":%u,\"state_us\":%u,\"detach_us\":%u,"
+             "\"rebind_us\":%u,\"prebound\":%u}\n",
+             (uint32_t)(mono_ms() - t0_ms), p ? p->id : 0, what, h->hold_us, h->snap_us,
+             h->state_us, h->detach_us, h->rebind_us, h->prebound);
     udp_send(line);
 }
 
@@ -337,15 +373,29 @@ static int call_driver(const char *name, uint16_t type, const char *arg)
     if (arg)
         strlcpy(m.name, arg, sizeof m.name);
     bm_status_reply_t r = { -EIO, 0 };
+    /* never wait long on a driver: a stuck one must not stop batond */
+    uint64_t ns = 2000000000ull;
+    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL);
     int rc = MsgSend(coid, &m, sizeof m, &r, sizeof r) < 0 ? -errno : r.status;
     name_close(coid);
     return rc;
+}
+
+/* Disarm any chaos fault left on the drivers of a finished push. */
+static void disarm(push_t *p)
+{
+    if (!p->req.fault[0])
+        return;
+    for (int i = 0; i < MAX_ENTRIES; i++)
+        if (reg[i].used && !strcmp(reg[i].path, p->req.path))
+            call_driver(reg[i].name, BM_FAULT, "");
 }
 
 static void finish(push_t *p, uint32_t outcome)
 {
     p->st = P_DONE;
     p->outcome = outcome;
+    disarm(p);
     answer_waiters();
 }
 
@@ -361,7 +411,28 @@ static void rollback(push_t *p, const char *why)
         return;
     }
     emit(p, "rollback", "rolling back to %s: %s", sb->version, why);
-    int rc = call_driver(sb->name, BM_TAKEBACK, in->name);
+    uint64_t t = mono_ms();
+    int rc;
+    {
+        int coid = name_open(sb->name, 0);
+        bm_simple_t m;
+        memset(&m, 0, sizeof m);
+        m.hdr.type = BM_TAKEBACK;
+        strlcpy(m.name, in->name, sizeof m.name);
+        bm_status_reply_t r = { -EIO, 0 };
+        uint64_t ns = 3000000000ull;
+        if (coid >= 0)
+            TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL);
+        rc = coid < 0 ? -errno : MsgSend(coid, &m, sizeof m, &r, sizeof r) < 0 ? -errno : r.status;
+        if (coid >= 0)
+            name_close(coid);
+        if (rc == 0) {
+            bm_hold_t h = { .hold_us = r.value };
+            send_handoff(p, "takeback", &h);
+            emit(p, "rollback", "took back in %u ms; clients held %u us",
+                 (unsigned)(mono_ms() - t), r.value);
+        }
+    }
     if (rc) {
         emit(p, "error", "take-back failed: %s", strerror(-rc));
         finish(p, PUSH_FAILED);
@@ -396,7 +467,7 @@ static void commit(push_t *p)
 
 /* ------------------------------------------------------------ handlers */
 
-static void on_hello(int rcvid, const bm_hello_t *h)
+static void on_hello(int rcvid, const bm_hello_t *h, int scoid)
 {
     bm_status_reply_t r = { 0, 0 };
     entry_t *e = reg_find_pid(h->pid);
@@ -408,6 +479,7 @@ static void on_hello(int rcvid, const bm_hello_t *h)
         return;
     }
     e->pid = h->pid;
+    e->scoid = scoid;
     e->abi = h->abi;
     strlcpy(e->path, h->path, sizeof e->path);
     strlcpy(e->name, h->name, sizeof e->name);
@@ -456,6 +528,12 @@ static void on_push(int rcvid, const bm_push_t *m)
     } else if (access(m->binary, X_OK) != 0) {
         r.status = -errno;
         snprintf(r.error, sizeof r.error, "%s: %s", m->binary, strerror(errno));
+    } else if (m->fault[0] && !chaos_ok) {
+        r.status = -EPERM;
+        snprintf(r.error, sizeof r.error, "fault injection is off (start batond with -F)");
+    } else if (m->fault[0] && strncmp(m->fault, "in.", 3) && strncmp(m->fault, "out.", 4)) {
+        r.status = -EINVAL;
+        snprintf(r.error, sizeof r.error, "bad fault spec %s", m->fault);
     }
     push_t *p = r.status ? NULL : push_alloc();
     if (!r.status && !p) {
@@ -476,7 +554,11 @@ static void on_push(int rcvid, const bm_push_t *m)
     if (!p->req.watch_ms) p->req.watch_ms = 5000;
     if (!p->req.max_violations) p->req.max_violations = 1;
     p->outgoing = owner->pid;
+    strlcpy(p->out_name, owner->name, sizeof p->out_name);
     strlcpy(p->out_version, owner->version, sizeof p->out_version);
+    p->req.fault[sizeof p->req.fault - 1] = 0;
+    if (!strncmp(p->req.fault, "out.", 4))
+        call_driver(owner->name, BM_FAULT, p->req.fault);
     p->t_start = mono_ms();
 
     /* argv: binary <owner's device options> --takeover CH --push ID [...] */
@@ -499,8 +581,21 @@ static void on_push(int rcvid, const bm_push_t *m)
         argv[argc++] = "--relax-output";
     argv[argc] = NULL;
 
+    /* the incoming build inherits our environment, plus its fault if any */
+    char *envp[256];
+    int envc = 0;
+    static char fault_env[96];
+    for (char **e = environ; *e && envc < 250; e++)
+        if (strncmp(*e, "BATON_FAULT=", 12))
+            envp[envc++] = *e;
+    if (!strncmp(p->req.fault, "in.", 3)) {
+        snprintf(fault_env, sizeof fault_env, "BATON_FAULT=%s", p->req.fault);
+        envp[envc++] = fault_env;
+    }
+    envp[envc] = NULL;
+
     pid_t pid;
-    int err = posix_spawn(&pid, p->req.binary, NULL, NULL, argv, environ);
+    int err = posix_spawn(&pid, p->req.binary, NULL, NULL, argv, envp);
     if (err) {
         r.status = -err;
         snprintf(r.error, sizeof r.error, "spawn %s: %s", p->req.binary, strerror(err));
@@ -514,6 +609,8 @@ static void on_push(int rcvid, const bm_push_t *m)
     MsgReply(rcvid, EOK, &r, sizeof r);
     emit(p, "spawn", "push %s -> %s: started %s (pid %d)", p->out_version, p->req.path,
          p->req.binary, pid);
+    if (p->req.fault[0])
+        emit(p, "chaos", "fault armed: %s", p->req.fault);
 }
 
 static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
@@ -533,7 +630,9 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
     p->t_last_report = now;
     d.budget_us = p->req.budget_us;
 
-    if (p->req.flags & PUSH_NO_SHADOW) {
+    if (p->owner_lost) {
+        d.decision = DECIDE_PROMOTE;
+    } else if (p->req.flags & PUSH_NO_SHADOW) {
         d.decision = DECIDE_GO;
     } else if (m->diverged) {
         d.decision = DECIDE_ABORT;
@@ -553,7 +652,12 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
         emit(p, "refused", "refused %s: %s", p->in_version, d.reason);
         emit(p, "refused", "%s never stopped serving %s", p->out_version, p->req.path);
         finish(p, PUSH_REFUSED);
+    } else if (d.decision == DECIDE_PROMOTE) {
+        p->t_go = now;
+        emit(p, "promote", "promoting %s: it has replayed all %llu ops %s served",
+             p->in_version, (unsigned long long)m->replayed, p->out_version);
     } else if (d.decision == DECIDE_GO) {
+        p->t_go = now;
         if (!(p->req.flags & PUSH_NO_SHADOW))
             emit(p, "shadow", "shadow clean: %llu ops replayed, 0 diverged; handing over",
                  (unsigned long long)m->replayed);
@@ -578,10 +682,21 @@ static void on_cutover(int rcvid, const bm_cutover_t *m, pid_t sender)
         in->role = E_OWNER;
     p->st = P_WATCH;
     p->t_cutover = mono_ms();
-    emit(p, "cutover", "cutover: %s owns %s; %u connection(s) moved; clients held %u us",
-         p->in_version, p->req.path, m->ocbs, m->handoff_us);
-    emit(p, "cutover", "watching %s for %u ms (budget %u us per op); %s on standby",
-         p->in_version, p->req.watch_ms, p->req.budget_us, p->out_version);
+    if (m->flags & CUTOVER_PROMOTED) {
+        emit(p, "promote", "promoted: %s owns %s with the state it rebuilt by replay",
+             p->in_version, p->req.path);
+        emit(p, "cutover", "watching %s for %u ms (budget %u us per op); no standby",
+             p->in_version, p->req.watch_ms, p->req.budget_us);
+    } else {
+        emit(p, "cutover", "cutover: %s owns %s; %u connection(s) moved; clients held %u us",
+             p->in_version, p->req.path, m->ocbs, m->hold.hold_us);
+        emit(p, "hold", "held %u us = snapshot %u + state %u + detach %u + re-bind %u (%u pre-bound)",
+             m->hold.hold_us, m->hold.snap_us, m->hold.state_us, m->hold.detach_us,
+             m->hold.rebind_us, m->hold.prebound);
+        send_handoff(p, "cutover", &m->hold);
+        emit(p, "cutover", "watching %s for %u ms (budget %u us per op); %s on standby",
+             p->in_version, p->req.watch_ms, p->req.budget_us, p->out_version);
+    }
     send_registry();
 }
 
@@ -605,6 +720,67 @@ static void on_violation(int scoid, int us)
         rollback(p, "over budget");
 }
 
+/* The incoming build is gone before it reported cutover. It may have
+ * handed over already, or the outgoing build may be stuck in the handoff:
+ * ask the outgoing build to resume until it says it is serving. */
+static void try_resume(push_t *p)
+{
+    entry_t *out = reg_find_pid(p->outgoing);
+    if (!out) {
+        emit(p, "error", "%s is gone too; nothing serves %s", p->out_version, p->req.path);
+        finish(p, PUSH_FAILED);
+        return;
+    }
+    int rc = call_driver(out->name, BM_RESUME, NULL);
+    if (rc == 0) {
+        out->role = E_OWNER;
+        emit(p, "rollback", "rolled back: %s resumed %s from its cutover state",
+             p->out_version, p->req.path);
+        finish(p, PUSH_ROLLED_BACK);
+    } else if (rc == -EAGAIN) {
+        emit(p, "refused", "%s kept serving %s", p->out_version, p->req.path);
+        finish(p, PUSH_FAILED);
+    } else if ((rc == -EBUSY || rc == -ETIMEDOUT) && mono_ms() - p->t_recover < 5000) {
+        return;     /* stuck in the handoff: ask again on the next tick */
+    } else {
+        emit(p, "error", "%s could not resume %s: %s", p->out_version, p->req.path,
+             strerror(-rc));
+        finish(p, PUSH_FAILED);
+    }
+    send_registry();
+}
+
+/* A registered driver died that is not the incoming build of a running
+ * push (those are reaped in on_child). */
+static void driver_lost(entry_t *e, const char *how)
+{
+    pid_t pid = e->pid;
+    push_t *p = push_active_on(e->path);
+    if (p && p->incoming == pid)
+        return;
+    if (p && p->outgoing == pid && (p->st == P_SPAWNED || p->st == P_SHADOW)) {
+        emit(p, "error", "%s %s (pid %d) %s during the upgrade", e->driver, e->version, pid, how);
+        if (p->req.flags & PUSH_NO_SHADOW) {
+            emit(p, "error", "no shadow to promote from (--no-shadow); nothing serves %s",
+                 p->req.path);
+        } else {
+            p->owner_lost = 1;      /* the next shadow report gets PROMOTE */
+        }
+    } else if (p && p->outgoing == pid && p->st == P_RECOVER) {
+        emit(p, "error", "%s %s during recovery; nothing serves %s", e->version, how, p->req.path);
+        finish(p, PUSH_FAILED);
+    } else if (p && p->st == P_WATCH && e->role == E_STANDBY) {
+        emit(p, "error", "standby %s %s; this upgrade can no longer roll back", e->version, how);
+    } else if (e->role == E_OWNER) {
+        emit(NULL, "error", "%s %s (pid %d) %s; nothing serves %s", e->driver, e->version,
+             pid, how, e->path);
+    } else if (verbose) {
+        emit(NULL, "info", "%s %s (pid %d) %s", e->driver, e->version, pid, how);
+    }
+    e->used = 0;
+    send_registry();
+}
+
 static void on_child(pid_t pid)
 {
     int st = 0;
@@ -618,6 +794,8 @@ static void on_child(pid_t pid)
         snprintf(how, sizeof how, "exited with status %d", WEXITSTATUS(st));
 
     if (p && p->st == P_WATCH) {
+        if (e)
+            e->used = 0;
         entry_t *sb = reg_find_role(p->req.path, E_STANDBY);
         emit(p, "rollback", "%s %s during the watch window", p->in_version, how);
         if (sb && call_driver(sb->name, BM_RESUME, NULL) == 0) {
@@ -630,16 +808,31 @@ static void on_child(pid_t pid)
             finish(p, PUSH_FAILED);
         }
     } else if (p && (p->st == P_SPAWNED || p->st == P_SHADOW)) {
-        emit(p, "error", "%s %s before cutover; %s kept serving",
-             p->in_version[0] ? p->in_version : p->req.binary, how, p->out_version);
-        finish(p, PUSH_FAILED);
+        if (e)
+            e->used = 0;
+        emit(p, "error", "%s %s before cutover", p->in_version[0] ? p->in_version : p->req.binary, how);
+        if (p->owner_lost) {
+            emit(p, "error", "nothing serves %s", p->req.path);
+            finish(p, PUSH_FAILED);
+        } else {
+            p->st = P_RECOVER;
+            p->t_recover = mono_ms();
+            try_resume(p);
+        }
     } else if (e) {
-        if (verbose)
-            emit(NULL, "info", "%s %s (pid %d) %s", e->driver, e->version, pid, how);
+        driver_lost(e, how);
+        return;
     }
-    if (e)
-        e->used = 0;
     send_registry();
+}
+
+static void on_note(int rcvid, const bm_note_t *m)
+{
+    MsgReply(rcvid, EOK, NULL, 0);
+    char kind[16], text[200];
+    strlcpy(kind, m->kind, sizeof kind);
+    strlcpy(text, m->text, sizeof text);
+    emit(NULL, kind[0] ? kind : "info", "%s", text);
 }
 
 static void on_tick(void)
@@ -649,16 +842,25 @@ static void on_tick(void)
         push_t *p = &pushes[i];
         if (!p->used)
             continue;
-        if (p->st == P_WATCH && now - p->t_cutover >= p->req.watch_ms)
+        if (p->st == P_WATCH && now - p->t_cutover >= p->req.watch_ms) {
             commit(p);
-        else if (p->st == P_SPAWNED && now - p->t_start > 5000) {
-            emit(p, "error", "%s did not start within 5 s", p->req.binary);
-            kill(p->incoming, SIGTERM);
-            finish(p, PUSH_FAILED);
-        } else if (p->st == P_SHADOW && p->t_last_report && now - p->t_last_report > 5000) {
-            emit(p, "error", "incoming build stopped reporting");
-            kill(p->incoming, SIGTERM);
-            finish(p, PUSH_FAILED);
+        } else if (p->st == P_SPAWNED && now - p->t_start > 5000) {
+            emit(p, "error", "%s did not start within 5 s; stopping it", p->req.binary);
+            kill(p->incoming, SIGKILL);
+            p->t_start = now;           /* reaped in on_child */
+        } else if (p->st == P_SHADOW && p->t_go && now - p->t_go > HANDOFF_DEADLINE_MS) {
+            emit(p, "error", "handoff did not finish within %u ms; stopping %s",
+                 HANDOFF_DEADLINE_MS, p->in_version);
+            kill(p->incoming, SIGKILL);
+            p->t_go = 0;
+        } else if (p->st == P_SHADOW && !p->t_go && p->t_last_report &&
+                   now - p->t_last_report > REPORT_TIMEOUT_MS) {
+            emit(p, "error", "%s stopped reporting for %u ms; stopping it", p->in_version,
+                 REPORT_TIMEOUT_MS);
+            kill(p->incoming, SIGKILL);
+            p->t_last_report = now;
+        } else if (p->st == P_RECOVER) {
+            try_resume(p);
         }
     }
     static uint64_t last_reg;
@@ -734,13 +936,15 @@ static void setup_slog2(void)
 int main(int argc, char **argv)
 {
     int opt;
-    while ((opt = getopt(argc, argv, "t:v")) != -1) {
+    while ((opt = getopt(argc, argv, "t:Fv")) != -1) {
         if (opt == 't')
             setup_udp(optarg);
+        else if (opt == 'F')
+            chaos_ok = 1;
         else if (opt == 'v')
             verbose = 1;
         else {
-            fprintf(stderr, "usage: batond [-t HOST:PORT] [-v]\n");
+            fprintf(stderr, "usage: batond [-t HOST:PORT] [-F] [-v]\n");
             return 1;
         }
     }
@@ -765,7 +969,8 @@ int main(int argc, char **argv)
     struct itimerspec its = { { 0, 10000000 }, { 0, 10000000 } };
     timer_settime(tid, 0, &its, NULL);
 
-    emit(NULL, "info", "batond ready on /dev/name/local/%s", BATOND_NAME);
+    emit(NULL, "info", "batond ready on /dev/name/local/%s%s", BATOND_NAME,
+         chaos_ok ? " (fault injection allowed)" : "");
 
     union {
         struct _pulse      pulse;
@@ -775,6 +980,7 @@ int main(int argc, char **argv)
         bm_cutover_t       cutover;
         bm_push_t          push;
         bm_wait_t          wait;
+        bm_note_t          note;
         uint8_t            raw[1024];
     } msg;
 
@@ -785,9 +991,13 @@ int main(int argc, char **argv)
             continue;
         if (rcvid == 0) {
             switch (msg.pulse.code) {
-            case _PULSE_CODE_DISCONNECT:
+            case _PULSE_CODE_DISCONNECT: {
+                entry_t *e = reg_find_scoid(msg.pulse.scoid);
+                if (e)
+                    driver_lost(e, "died");
                 ConnectDetach(msg.pulse.scoid);
                 break;
+            }
             case _PULSE_CODE_UNBLOCK:
                 break;
             case BP_VIOLATION:
@@ -811,7 +1021,8 @@ int main(int argc, char **argv)
             continue;
         }
         switch (msg.hdr.type) {
-        case BM_HELLO:         on_hello(rcvid, &msg.hello); break;
+        case BM_HELLO:         on_hello(rcvid, &msg.hello, info.scoid); break;
+        case BM_NOTE:          on_note(rcvid, &msg.note); break;
         case BM_SHADOW_REPORT: on_report(rcvid, &msg.report, info.pid); break;
         case BM_CUTOVER:       on_cutover(rcvid, &msg.cutover, info.pid); break;
         case BM_PUSH:          on_push(rcvid, &msg.push); break;

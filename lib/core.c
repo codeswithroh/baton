@@ -702,3 +702,53 @@ enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec_in)
         return BDIV_NONE;
     }
 }
+
+/* Everything the shadow rebuilt from the live build's traffic, in the same
+ * format as a live snapshot. If the live build dies mid-shadow, the incoming
+ * build becomes the owner from this (hot-standby promotion). */
+int baton_shadow_export(const baton_shadow_t *sh, uint8_t *buf, size_t cap, size_t *len)
+{
+    baton_tlv_w w = { buf, cap, 0, 0 };
+    int rc = baton_snapshot_begin(&w, sh->drv, sh->state);
+    if (rc)
+        return rc;
+    for (size_t i = 0; i < sh->nocbs; i++)
+        baton_snapshot_add_ocb(&w, sh->ocbs[i].id, 0, sh->ocbs[i].priv, sh->drv->ocb_size);
+    if (w.overflow)
+        return -E2BIG;
+    *len = w.len;
+    return 0;
+}
+
+/* ======================================================== fault injection */
+
+int baton_fault_parse(const char *spec, baton_fault_t *f)
+{
+    memset(f, 0, sizeof *f);
+    if (!spec || !*spec)
+        return 0;
+    const char *colon = strchr(spec, ':');
+    if (!colon || colon == spec || (size_t)(colon - spec) >= sizeof f->phase)
+        return -EINVAL;
+    if (strncmp(spec, "in.", 3) && strncmp(spec, "out.", 4))
+        return -EINVAL;
+    memcpy(f->phase, spec, (size_t)(colon - spec));
+    f->phase[colon - spec] = 0;
+    const char *a = colon + 1;
+    if (!strcmp(a, "kill")) {
+        f->action = BFAULT_KILL;
+    } else if (!strcmp(a, "exit")) {
+        f->action = BFAULT_EXIT;
+    } else if (!strncmp(a, "stall=", 6)) {
+        char *end;
+        unsigned long ms = strtoul(a + 6, &end, 10);
+        if (end == a + 6 || *end || ms == 0 || ms > 60000)
+            return -EINVAL;
+        f->action = BFAULT_STALL;
+        f->ms = (uint32_t)ms;
+    } else {
+        memset(f, 0, sizeof *f);
+        return -EINVAL;
+    }
+    return 0;
+}

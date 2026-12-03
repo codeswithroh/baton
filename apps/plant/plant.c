@@ -16,6 +16,9 @@
  *   -t  send the pendulum pose as UDP JSON lines (dashboard)
  *   -l  accept "nudge <rad/s>" and "reset" commands on this UDP port
  *
+ * For scripts it keeps /dev/shmem/plant.stat current:
+ *   fallen angle_rad cart_m worst_angle_rad falls
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
@@ -152,6 +155,9 @@ int main(int argc, char **argv)
 
     uint32_t seq = 0;
     uint64_t ticks = 0;
+    int stat_fd = open("/dev/shmem/plant.stat", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    double worst_th = 0;
+    int falls = 0, was_fallen = 0;
     publish(&seq);
     printf("plant: cart-pole running; registers in %s\n", SHM_NAME);
     fflush(stdout);
@@ -190,6 +196,19 @@ int main(int argc, char **argv)
 
         publish(&seq);
 
+        if (stat_fd >= 0 && ticks % (uint64_t)(20000000 / period_ns + 1) == 0) {
+            /* for scripts: fallen angle_rad cart_m; worst angle since start */
+            if (fabs(snap.th) > worst_th)
+                worst_th = fabs(snap.th);
+            char st[96];
+            int n = snprintf(st, sizeof st, "%d %.4f %.4f %.4f %d\n", cartpole_fallen(&snap),
+                             snap.th, snap.x, worst_th, falls);
+            pwrite(stat_fd, st, (size_t)n, 0);
+            ftruncate(stat_fd, n);
+        }
+        if (cartpole_fallen(&snap) && !was_fallen)
+            falls++;
+        was_fallen = cartpole_fallen(&snap);
         if (udp >= 0 && ticks % (uint64_t)(20000000 / period_ns + 1) == 0) {
             char line[200];
             int n = snprintf(line, sizeof line,

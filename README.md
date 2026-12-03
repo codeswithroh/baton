@@ -86,6 +86,12 @@ case, and the two fit together.
 5. **Commit.** After the watch window the old build retires. It unmaps the
    hardware and relays until its last client closes, then exits.
 
+If the *running* build dies while it is being shadowed or during the handoff,
+the incoming build already holds an exact copy of its state, rebuilt by
+replaying every op it served. batond tells it to **promote** itself from that
+copy, and relayed clients re-bind to it without an error. A build that hangs
+during the handoff is killed after 500 ms, which releases the other side.
+
 ## Demo scenarios
 
 The demo has a simulated cart-pole: `plant` exposes its sensors and its force
@@ -100,7 +106,19 @@ late cycles.
 | `bad` | 2.0.1-bad: clamps in centinewtons, which would drop the pendulum | **refused in shadow** at the first wrong register write; 1.0.0 never stops |
 | `slow` | 2.0.2-slow: 2 ms "settle" wait per command (same behaviour, wrong timing) | passes shadow, misses the budget in watch, **rolled back live** |
 | `crash` | 2.0.3-crash, pushed with `--no-shadow` | crashes during watch, **standby resumes** |
-| `soak N` | alternating 1.0.0 and 2.0.0, N times | every upgrade committed while the loop runs |
+| `soak N` | alternating 1.0.0 and 2.0.0, N times | every upgrade committed while the loop runs; prints hold-time statistics |
+
+## Proven against faults
+
+`target/chaos.sh` breaks a live upgrade at every protocol step: it kills or
+stalls the new build or the running build during shadow, at the handoff,
+while state is in flight, while clients are re-bound, after cutover and in
+the watch window. Each of the 17 cells must end with exactly one owner, the
+right build serving, nothing left behind, the same client process still
+running and the pendulum up. Latest run on QNX 8.0: **17 of 17 pass**, with
+zero client errors ([docs/chaos-matrix.md](docs/chaos-matrix.md)).
+
+![Late-cycle attribution and the chaos matrix on the dashboard](docs/dashboard-chaos.png)
 
 ## Build and run
 
@@ -152,7 +170,8 @@ or Linux, and for QEMU and Raspberry Pi 5 targets.
 | `lib/qnx_resmgr.c` `relay_*()`, `adopt_locked()` | relaying through the pathname space, connection adoption with a private `devctl` |
 | `lib/qnx_resmgr.c` `watch_check()` | `ClockCycles()` budget checks, `MsgSendPulse` to batond (never blocks the driver) |
 | `lib/qnx_resmgr.c` `dev_map()` | `mmap_device_memory()` for real registers, `shm_open` for the simulated board |
-| `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `posix_spawn`, `ConnectServerInfo`, **slog2** audit log |
+| `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `_PULSE_CODE_DISCONNECT` to notice any driver dying, `ConnectClientInfoExt`, `TimerTimeout`, `posix_spawn`, **slog2** audit log |
+| `lib/qnx_resmgr.c` `pull_from()`, `on_done()` | handoff requested asynchronously (accept, then `BM_DONE`) so neither build is ever reply-blocked on the other while the other is reply-blocked on it: either can be killed at any step |
 | `apps/balance/balance.c` | `SCHED_FIFO` loop driven by a timer pulse, `ClockCycles` deadlines |
 
 ## What the numbers mean
@@ -171,6 +190,8 @@ control loop. None of it measures QNX itself or compares it with another OS.
 - One upgrade per path at a time; thread pools assume a handful of concurrent
   clients per driver.
 - No secpol policy ships yet; the demo runs as root.
+- If the process a client's connection lives in is killed outright (not
+  upgraded), that client must reopen the device, as after any driver crash.
 
 ## License
 
