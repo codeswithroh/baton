@@ -9,9 +9,10 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-/* tastemaker · Long-Scroll Narrative · hero:product-live-visual · feature:exploded-stack · proof:verdict-ledger · cta:terminal-quickstart
+/* tastemaker · Long-Scroll Narrative · hero:interactive-simulator · problem:scrubbed-playhead · feature:exploded-stack(pinned)
+   proof:verdict-ledger(count-up) · chaos:live-test-run · qnx:animated-topology · cta:typed-terminal
    mood: technical · dark · palette locked in .tastemaker/style-lock.md · contrast: all text pairs >= 4.5
-   critique: show 4 · philosophy 4 · hierarchy 4 · specificity 5 · restraint 4 · variety 4 */
+   critique: show 5 · philosophy 4 · hierarchy 4 · specificity 5 · restraint 4 · variety 5 */
 :root {
   --bg: #0a0a0b; --surface: #141416; --surface-2: #1b1b1e;
   --border: #2a2a2d; --border-strong: #3a3a3f;
@@ -23,9 +24,12 @@
   --wrap: 1200px;
 }
 * { box-sizing: border-box; }
-html { background: var(--bg); scroll-behavior: smooth; }
+html { background: var(--bg); }
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
 body { margin: 0; color: var(--text); font: 16px/1.6 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; overflow-x: clip; }
 a { color: inherit; }
+button { font: inherit; color: inherit; }
 .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 32px; }
 .label { font: 500 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
 .mono { font-family: var(--mono); }
@@ -39,95 +43,136 @@ section { position: relative; }
 .sec-head .label { padding-top: 14px; }
 .sec-head h2 + .lede { margin-top: 20px; }
 :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 4px; }
+.line-mask { display: block; overflow: hidden; padding-bottom: .06em; }
+.line-mask > span { display: block; }
 
-/* ---------- nav */
-nav { position: fixed; inset: 0 0 auto 0; z-index: 10; border-bottom: 1px solid transparent; transition: background-color 200ms var(--ease), border-color 200ms var(--ease); }
-nav.solid { background: rgba(10,10,11,.88); backdrop-filter: blur(10px); border-color: var(--border); }
+/* ---------- progress + nav */
+.progress { position: fixed; left: 0; top: 0; height: 2px; width: 100%; background: var(--signal); transform-origin: 0 50%; transform: scaleX(0); z-index: 20; }
+nav { position: fixed; inset: 0 0 auto 0; z-index: 10; border-bottom: 1px solid transparent; transition: background-color 250ms var(--ease), border-color 250ms var(--ease); }
+nav.solid { background: rgba(10,10,11,.82); backdrop-filter: blur(12px); border-color: var(--border); }
 nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
 .brand { display: flex; align-items: center; gap: 10px; font: 600 14px var(--mono); letter-spacing: .2em; text-decoration: none; }
-nav .links { display: flex; gap: 24px; margin-left: auto; }
-nav .links a { font: 500 13px var(--mono); color: var(--dim); text-decoration: none; }
-nav .links a:hover { color: var(--text); }
-.btn { display: inline-flex; align-items: center; gap: 8px; font: 500 13px var(--mono); text-decoration: none; padding: 10px 18px; border-radius: 6px; border: 1px solid var(--border-strong); color: var(--text); background: var(--surface); transition: border-color 150ms var(--ease), background-color 150ms var(--ease); }
+.brand .dot { transform-origin: 16px 6.5px; transition: transform 300ms var(--ease); }
+@media (hover: hover) { .brand:hover .dot { transform: scale(1.35); } }
+nav .links { position: relative; display: flex; gap: 4px; margin-left: auto; }
+nav .links a { position: relative; z-index: 1; font: 500 13px var(--mono); color: var(--dim); text-decoration: none; padding: 6px 12px; border-radius: 6px; transition: color 200ms var(--ease); }
+nav .links a.on, nav .links a:hover { color: var(--text); }
+nav .pill { position: absolute; top: 0; height: 100%; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); opacity: 0; transition: transform 350ms var(--ease), opacity 200ms var(--ease); }
+.btn { position: relative; display: inline-flex; align-items: center; gap: 8px; font: 500 13px var(--mono); text-decoration: none; padding: 10px 18px; border-radius: 6px; border: 1px solid var(--border-strong); color: var(--text); background: var(--surface); cursor: pointer; transition: border-color 150ms var(--ease), background-color 150ms var(--ease), transform 150ms var(--ease); will-change: transform; }
 .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
 @media (hover: hover) { .btn:hover { border-color: var(--dim); } .btn.primary:hover { background: #fff; } }
-.btn .arr { transition: transform 150ms var(--ease); }
+.btn:active { transform: scale(.97); }
+.btn .arr { transition: transform 200ms var(--ease); }
 @media (hover: hover) { .btn:hover .arr { transform: translateX(3px); } }
 
 /* ---------- hero */
-.hero { padding: 152px 0 96px; }
+.hero { padding: 136px 0 96px; }
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: center; }
-.hero h1 { font-size: clamp(42px, 4.6vw, 66px); line-height: .98; letter-spacing: -.04em; }
-.hero h1 em { font-style: normal; color: var(--signal); }
+.hero h1 { font-size: clamp(42px, 4.6vw, 66px); line-height: 1; letter-spacing: -.04em; }
+.hero h1 .sig { color: var(--signal); }
 .hero .lede { margin-top: 28px; }
 .hero .ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 40px; }
-.hero .meta { margin-top: 48px; display: flex; gap: 24px; flex-wrap: wrap; }
+.hero .meta { margin-top: 44px; display: flex; gap: 10px 24px; flex-wrap: wrap; }
 .hero .meta span { font: 12px var(--mono); color: var(--faint); }
 .hero .meta b { color: var(--text); font-weight: 500; }
 
-.scope { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.scope-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.scope-top .p { font: 500 12px var(--mono); }
-.scope-top .ver { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-.vchip { font: 600 11px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 3px; background: var(--ok); color: var(--on-signal); transition: background-color 200ms var(--ease); }
-.vchip.swap { background: var(--signal); }
-.scope canvas { display: block; width: 100%; height: 360px; }
-.scope-foot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--border); }
-.scope-foot div { padding: 12px 16px; border-right: 1px solid var(--border); }
-.scope-foot div:last-child { border-right: 0; }
-.scope-foot b { display: block; font: 500 20px var(--mono); margin-top: 2px; }
-.scope-note { font: 11px var(--mono); color: var(--faint); margin-top: 12px; }
+.sim { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; position: relative; }
+.sim { transition: border-color 300ms var(--ease); }
+.sim.st-ok { border-color: rgba(63,214,138,.6); }
+.sim.st-bad { border-color: rgba(255,90,78,.6); }
+.sim.st-run { border-color: rgba(242,166,59,.5); }
+.sim-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.sim-top .ver { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.vchip { font: 600 11px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 3px; background: var(--ok); color: var(--on-signal); transition: background-color 250ms var(--ease); display: inline-block; }
+.vchip.amber { background: var(--signal); } .vchip.red { background: var(--bad); }
+.vchip.ghost { background: transparent; color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); }
+.canvas-wrap { position: relative; }
+.sim canvas { display: block; width: 100%; height: 330px; cursor: grab; touch-action: pan-y; }
+.sim canvas.drag { cursor: grabbing; }
+.hint { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); font: 11px var(--mono); color: var(--faint); pointer-events: none; transition: opacity 400ms var(--ease); white-space: nowrap; }
+.hint.gone { opacity: 0; }
+.mini { display: grid; grid-template-columns: repeat(5, 1fr); position: relative; padding: 14px 16px 6px; border-top: 1px solid var(--border); }
+.mini::before { content: ""; position: absolute; left: calc(16px + 10%); right: calc(16px + 10%); top: 21px; height: 1px; background: var(--border-strong); }
+.mini .fill { position: absolute; left: calc(16px + 10%); top: 21px; height: 1px; background: var(--signal); width: calc(80% - 32px * .8); transform: scaleX(0); transform-origin: 0 50%; transition: transform 400ms var(--ease); }
+.mn { display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; font: 500 10px var(--mono); letter-spacing: .08em; color: var(--faint); }
+.mn i { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface); transition: background-color 250ms var(--ease), border-color 250ms var(--ease), transform 250ms var(--ease); }
+.mn.done i { border-color: var(--dim); background: var(--dim); }
+.mn.now i { border-color: var(--signal); background: var(--signal); transform: scale(1.15); box-shadow: 0 0 0 4px rgba(242,166,59,.18); }
+.mn.now { color: var(--signal); }
+.mn.ok i { border-color: var(--ok); background: var(--ok); } .mn.ok { color: var(--ok); }
+.mn.bad i { border-color: var(--bad); background: var(--bad); } .mn.bad { color: var(--bad); }
+.simlog { padding: 8px 16px 12px; font: 12px/1.6 var(--mono); color: var(--dim); height: 74px; overflow: hidden; }
+.simlog div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: rise 250ms var(--ease) both; }
+.simlog .k-ok { color: var(--ok); } .simlog .k-bad { color: var(--bad); } .simlog .k-sig { color: var(--signal); }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.pushbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); }
+.push { background: transparent; border: 0; border-right: 1px solid var(--border); padding: 12px 8px; cursor: pointer; text-align: left; transition: background-color 150ms var(--ease); }
+.push:last-child { border-right: 0; }
+.push b { display: block; font: 500 13px var(--mono); }
+.push span { font: 11px var(--mono); color: var(--faint); }
+.push .sw { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+@media (hover: hover) { .push:hover:not(:disabled) { background: var(--surface-2); } }
+.push:disabled { cursor: default; opacity: .45; }
+.push.active { background: var(--surface-2); opacity: 1; }
+.sim-note { font: 11px var(--mono); color: var(--faint); margin-top: 12px; }
 
-/* ---------- problem: three service lines */
-.lines { display: grid; gap: 28px; }
+/* ---------- problem */
+.lines { display: grid; gap: 34px; position: relative; }
 .line { display: grid; grid-template-columns: 200px minmax(0, 1fr) 220px; gap: 32px; align-items: center; }
 .line .name { font: 500 15px var(--sans); }
 .line .name small { display: block; font: 12px var(--mono); color: var(--faint); margin-top: 2px; }
 .track { position: relative; height: 36px; border-radius: 4px; background: repeating-linear-gradient(90deg, #232326 0 2px, transparent 2px 10px); }
-.track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
-.svc { background: #3a3a3f; }
-.gap { background: transparent; border: 1px dashed var(--bad); }
-.gap::after { content: attr(data-l); position: absolute; top: -22px; left: 0; font: 11px var(--mono); color: var(--bad); white-space: nowrap; }
-.tick { width: 2px; background: var(--signal) !important; }
-.tick::after { content: attr(data-l); position: absolute; top: -22px; left: -4px; font: 11px var(--mono); color: var(--signal); white-space: nowrap; }
+.track .svc { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: #3a3a3f; transform-origin: 0 50%; }
+.line.us .svc { background: var(--text); }
+.track .gap { position: absolute; top: 0; bottom: 0; border-radius: 3px; border: 1px dashed var(--bad); background: rgba(255,90,78,.0); transition: background-color 250ms var(--ease); }
+.track .gap.hit { background: rgba(255,90,78,.16); }
+.track .gap em { position: absolute; top: -22px; left: 0; font: normal 11px var(--mono); color: var(--bad); white-space: nowrap; }
+.track .tick { position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--signal); }
+.track .tick em { position: absolute; top: -18px; left: -4px; font: normal 11px var(--mono); color: var(--signal); white-space: nowrap; }
 .line .out { font: 13px/1.45 var(--mono); color: var(--dim); }
 .line .out b { color: var(--text); font-weight: 500; display: block; }
-.line.us .svc { background: var(--text); }
-.line.us .name { color: var(--text); }
+.line .out .lost { color: var(--bad); }
+.playhead { position: absolute; top: -28px; bottom: -10px; width: 1px; background: var(--text); pointer-events: none; opacity: .9; }
+.playhead::before { content: attr(data-t); position: absolute; top: -18px; left: -14px; font: 10px var(--mono); color: var(--text); white-space: nowrap; }
+.line:not(:first-child) .playhead::before { display: none; }
+.line:not(:first-child) .playhead { top: -6px; }
+.lines-track-col { position: relative; }
 
-/* ---------- protocol stack (pinned) */
+/* ---------- protocol stack */
 .proto { padding: 0; }
 .proto-pin { min-height: 100vh; min-height: 100dvh; display: grid; align-items: center; padding: 96px 0; }
 .proto-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 64px; align-items: center; }
 .stack { position: relative; aspect-ratio: 1 / 1; max-width: 520px; width: 100%; justify-self: center; }
 .stack svg { width: 100%; height: 100%; overflow: visible; }
-.plate { transition: opacity 250ms var(--ease); }
-.plate .face { fill: #141416; stroke: #3a3a3f; stroke-width: 1; transition: fill 250ms var(--ease), stroke 250ms var(--ease); }
+.plate .lift { transition: transform 500ms var(--ease); }
+.plate .face { fill: #141416; stroke: #3a3a3f; stroke-width: 1; transition: fill 300ms var(--ease), stroke 300ms var(--ease); }
 .plate .side { fill: #0f0f11; stroke: #2a2a2d; }
-.plate text { font: 500 11px var(--mono); letter-spacing: .12em; fill: #82828a; transition: fill 250ms var(--ease); }
+.plate text { font: 500 11px var(--mono); letter-spacing: .12em; fill: #82828a; transition: fill 300ms var(--ease); }
 .plate.on .face { fill: rgba(242,166,59,.10); stroke: #f2a63b; }
 .plate.on text { fill: #f2a63b; }
+.plate.on .lift { transform: translateX(-14px); }
 .plate.past .face { stroke: #9b9ba1; }
 .plate.past text { fill: #9b9ba1; }
+.plate { cursor: pointer; }
 .steps { display: grid; gap: 4px; }
-.step { padding: 20px 0 20px 24px; border-left: 1px solid var(--border); transition: border-color 250ms var(--ease); }
-.step .n { font: 500 12px var(--mono); color: var(--faint); }
-.step h3 { font-size: 24px; margin: 6px 0 8px; color: var(--faint); transition: color 250ms var(--ease); }
-.step p { color: var(--faint); font-size: 15px; max-width: 460px; transition: color 250ms var(--ease); }
-.step code { font: 12px var(--mono); display: block; margin-top: 12px; color: var(--faint); transition: color 250ms var(--ease); }
-.step p, .step code { display: none; }
-.step.on p, .step.on code { display: block; }
-.step { padding: 14px 0 14px 24px; }
-.step h3 { font-size: 22px; margin: 4px 0 0; }
-.step.on h3 { margin-bottom: 8px; }
+.step { padding: 14px 0 14px 24px; border-left: 1px solid var(--border); transition: border-color 300ms var(--ease); cursor: pointer; background: none; border-top: 0; border-right: 0; border-bottom: 0; text-align: left; }
+.step .n { font: 500 12px var(--mono); color: var(--faint); transition: color 300ms var(--ease); }
+.step h3 { font-size: 22px; margin: 4px 0 0; color: var(--faint); transition: color 300ms var(--ease); }
+.step .body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 450ms var(--ease); }
+.step .body > div { overflow: hidden; }
+.step p { color: var(--dim); font-size: 15px; max-width: 460px; padding-top: 8px; }
+.step code { font: 12px var(--mono); display: block; margin-top: 12px; color: var(--signal); }
 .step.on { border-color: var(--signal); }
-.step.on .n, .step.on code { color: var(--signal); }
+.step.on .n { color: var(--signal); }
 .step.on h3 { color: var(--text); }
-.step.on p { color: var(--dim); }
+.step.on .body { grid-template-rows: 1fr; }
+@media (hover: hover) { .step:hover h3 { color: var(--text); } }
 
 /* ---------- verdicts */
 .verdicts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.vcard { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 24px; display: flex; flex-direction: column; gap: 16px; min-height: 340px; }
+.vcard { position: relative; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 24px; display: flex; flex-direction: column; gap: 16px; min-height: 360px; overflow: hidden; transform-style: preserve-3d; transition: border-color 250ms var(--ease); will-change: transform; }
+.vcard::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,.06), transparent 45%); opacity: 0; transition: opacity 250ms var(--ease); }
+@media (hover: hover) { .vcard:hover::before { opacity: 1; } .vcard:hover { border-color: var(--border-strong); } }
 .vcard .stamp { align-self: flex-start; font: 600 11px var(--mono); letter-spacing: .1em; padding: 4px 9px; border-radius: 3px; color: var(--on-signal); }
 .stamp.ok { background: var(--ok); } .stamp.bad { background: var(--bad); } .stamp.warn { background: var(--signal); }
 .vcard h3 { font-size: 20px; }
@@ -135,41 +180,63 @@ nav .links a:hover { color: var(--text); }
 .vcard .big { font: 500 40px/1 var(--mono); letter-spacing: -.03em; margin-top: auto; }
 .vcard .big small { display: block; font-size: 12px; color: var(--dim); letter-spacing: 0; margin-top: 8px; }
 .vcard .what { color: var(--dim); font-size: 14px; }
-.vcard .log { font: 11.5px/1.55 var(--mono); color: var(--faint); border-top: 1px solid var(--border); padding-top: 14px; overflow-wrap: anywhere; }
+.vcard .spark { height: 34px; width: 100%; display: block; }
+.vcard .log { font: 11.5px/1.55 var(--mono); color: var(--faint); border-top: 1px solid var(--border); padding-top: 14px; overflow-wrap: anywhere; min-height: 52px; }
+.vcard .replay { position: absolute; right: 16px; top: 20px; font: 11px var(--mono); color: var(--faint); background: none; border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; cursor: pointer; transition: color 150ms var(--ease), border-color 150ms var(--ease); }
+@media (hover: hover) { .vcard .replay:hover { color: var(--text); border-color: var(--dim); } }
 
 /* ---------- chaos */
 .chaos-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 64px; align-items: start; }
 .bignum { font: 500 clamp(88px, 12vw, 160px)/.9 var(--mono); letter-spacing: -.05em; }
 .bignum small { font-size: .3em; color: var(--dim); letter-spacing: 0; }
-.kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 48px; border-top: 1px solid var(--border); }
+.runbar { height: 2px; background: var(--border); margin-top: 24px; overflow: hidden; border-radius: 1px; }
+.runbar i { display: block; height: 100%; width: 100%; background: var(--ok); transform: scaleX(0); transform-origin: 0 50%; }
+.kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 40px; border-top: 1px solid var(--border); }
 .kpis div { padding: 16px 16px 0 0; }
 .kpis b { display: block; font: 500 28px var(--mono); }
 .kpis span { font: 12px var(--mono); color: var(--faint); }
+.filters { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.filters button { font: 500 12px var(--mono); color: var(--dim); background: transparent; border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; cursor: pointer; transition: color 150ms var(--ease), border-color 150ms var(--ease), background-color 150ms var(--ease); }
+.filters button.on { color: var(--bg); background: var(--text); border-color: var(--text); }
+.filters .rerun { margin-left: auto; }
 .cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
-.c { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; background: var(--surface); position: relative; font: 11.5px/1.45 var(--mono); }
-.c::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--ok); border-radius: 6px 0 0 6px; }
+.c { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; background: var(--surface); position: relative; font: 11.5px/1.45 var(--mono); transition: opacity 250ms var(--ease), border-color 250ms var(--ease), transform 250ms var(--ease); }
+.c::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--border-strong); border-radius: 6px 0 0 6px; transition: background-color 200ms var(--ease); }
 .c b { display: block; font-weight: 500; font-size: 12px; color: var(--text); }
 .c span { color: var(--faint); }
-.c i { position: absolute; right: 10px; top: 10px; font-style: normal; font-size: 10px; letter-spacing: .08em; color: var(--ok); }
+.c i { position: absolute; right: 10px; top: 10px; font-style: normal; font-size: 10px; letter-spacing: .08em; color: var(--faint); }
+.c.run::before { background: var(--signal); } .c.run i { color: var(--signal); }
+.c.pass::before { background: var(--ok); } .c.pass i { color: var(--ok); }
+.c.dim { opacity: .25; }
+@media (hover: hover) { .c:hover { border-color: var(--border-strong); transform: translateY(-2px); } }
 
 /* ---------- qnx */
 .qnx-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 64px; align-items: center; }
 .diagram { width: 100%; }
-.diagram text { font: 500 12px var(--mono); fill: #9b9ba1; }
+.diagram text { font: 500 12px var(--mono); fill: #9b9ba1; transition: fill 250ms var(--ease); }
 .diagram .t-hi { fill: #ededed; }
-.diagram .t-sig { fill: #f2a63b; }
-.apis { display: grid; gap: 0; border-top: 1px solid var(--border); }
-.api { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.diagram .box { fill: #141416; stroke: #3a3a3f; transition: stroke 300ms var(--ease), fill 300ms var(--ease); }
+.diagram .box.own { stroke: #f2a63b; fill: rgba(242,166,59,.08); }
+.diagram .box.hl, .diagram .wire.hl { stroke: #ededed; }
+.diagram .wire { fill: none; stroke: #3a3a3f; transition: stroke 300ms var(--ease); }
+.diagram .wire.live { stroke: #f2a63b; stroke-width: 1.5; }
+.apis { display: grid; border-top: 1px solid var(--border); }
+.api { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; padding: 14px 8px; border-bottom: 1px solid var(--border); border-radius: 4px; cursor: default; transition: background-color 200ms var(--ease); }
 .api code { font: 13px var(--mono); color: var(--text); overflow-wrap: anywhere; }
 .api span { font-size: 14px; color: var(--dim); }
+@media (hover: hover) { .api:hover { background: var(--surface); } }
 
 /* ---------- quickstart */
 .qs-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 64px; align-items: start; }
 .term { background: #070708; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.term .tt { display: flex; gap: 6px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.term .tt { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .term .tt i { width: 10px; height: 10px; border-radius: 50%; background: #2a2a2d; }
-.term pre { margin: 0; padding: 20px; font: 13px/1.75 var(--mono); color: #d4d4d8; overflow-x: auto; }
+.term .copy { margin-left: auto; font: 11px var(--mono); color: var(--faint); background: none; border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+@media (hover: hover) { .term .copy:hover { color: var(--text); border-color: var(--dim); } }
+.term pre { margin: 0; padding: 20px; font: 13px/1.75 var(--mono); color: #d4d4d8; overflow-x: auto; min-height: 360px; }
 .term .c1 { color: var(--faint); } .term .c2 { color: var(--signal); } .term .c3 { color: var(--ok); }
+.caret { display: inline-block; width: 7px; height: 15px; background: var(--text); vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
 .qs-grid .ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
 
 footer { border-top: 1px solid var(--border); padding: 48px 0 64px; }
@@ -184,28 +251,33 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
   nav .links { display: none; }
   nav .wrap { justify-content: space-between; }
   .proto-pin { min-height: auto; }
+  .stack { max-width: 380px; }
 }
 @media (max-width: 600px) {
   .wrap { padding: 0 16px; }
   .sec { padding: 96px 0; }
   .verdicts { grid-template-columns: 1fr; }
-  .scope canvas { height: 280px; }
+  .sim canvas { height: 260px; }
+  .pushbar { grid-template-columns: 1fr 1fr; }
+  .push:nth-child(2) { border-right: 0; }
+  .push:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
   .kpis { grid-template-columns: 1fr 1fr; }
   .vcard { min-height: 0; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
+<div class="progress" id="progress"></div>
 
 <nav id="nav">
   <div class="wrap">
     <a class="brand" href="#top" aria-label="Baton home">
-      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x=".5" y=".5" width="21" height="21" rx="5" fill="none" stroke="#3a3a3f"/><path d="M6 15.5 L16 6.5" stroke="#ededed" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="6.5" r="2.4" fill="#f2a63b"/></svg>
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x=".5" y=".5" width="21" height="21" rx="5" fill="none" stroke="#3a3a3f"/><path d="M6 15.5 L16 6.5" stroke="#ededed" stroke-width="2" stroke-linecap="round"/><circle class="dot" cx="16" cy="6.5" r="2.4" fill="#f2a63b"/></svg>
       BATON
     </a>
-    <div class="links"><a href="#how">How it works</a><a href="#proof">Proof</a><a href="#chaos">Chaos</a><a href="#qnx">Why QNX</a><a href="#start">Run it</a></div>
-    <a class="btn" href="/">Live console <span class="arr">→</span></a>
+    <div class="links" id="links"><span class="pill" id="pill"></span><a href="#problem">Problem</a><a href="#how">How it works</a><a href="#proof">Proof</a><a href="#chaos">Chaos</a><a href="#qnx">Why QNX</a><a href="#start">Run it</a></div>
+    <a class="btn magnet" href="/">Live console <span class="arr">→</span></a>
   </div>
 </nav>
 
@@ -213,32 +285,49 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
   <div class="wrap hero-grid">
     <div>
       <span class="label" data-hero>Live upgrade · QNX 8.0 resource managers</span>
-      <h1 data-hero style="margin-top:20px">Swap a running driver. <em>Keep the machine moving.</em></h1>
+      <h1 style="margin-top:20px" id="h1">
+        <span class="line-mask"><span>Swap a running</span></span>
+        <span class="line-mask"><span>driver. <span class="sig">Keep the</span></span></span>
+        <span class="line-mask"><span class="sig">machine moving.</span></span>
+      </h1>
       <p class="lede" data-hero>Baton starts the new build next to the old one, checks it against live traffic, hands over state and open connections, and takes it all back if the new build misbehaves. The application never closes a file descriptor.</p>
       <div class="ctas" data-hero>
-        <a class="btn primary" href="#proof">See it on QNX <span class="arr">→</span></a>
-        <a class="btn" href="#how">How it works</a>
+        <a class="btn primary magnet" href="#sim">Try a push <span class="arr">→</span></a>
+        <a class="btn magnet" href="#proof">See it on QNX</a>
       </div>
       <div class="meta" data-hero>
-        <span><b>17 / 17</b> chaos cells pass</span>
-        <span><b>100 / 100</b> upgrades in a row</span>
-        <span><b>378 µs</b> median client hold</span>
+        <span><b data-count="17">17</b> / 17 chaos cells pass</span>
+        <span><b data-count="100">100</b> / 100 upgrades in a row</span>
+        <span><b data-count="378">378</b> µs median client hold</span>
       </div>
     </div>
-    <div data-hero>
-      <div class="scope">
-        <div class="scope-top">
+    <div data-hero id="sim">
+      <div class="sim" id="simbox">
+        <div class="sim-top">
           <span class="label">/dev/motor0</span>
-          <span class="ver"><span class="label" id="sstate">serving</span><span class="vchip" id="schip">1.0.0</span></span>
+          <span class="ver"><span class="vchip ghost" id="ghostchip" hidden>2.0.0 shadow</span><span class="vchip" id="chip">1.0.0</span></span>
         </div>
-        <canvas id="hc" aria-label="Animated cart-pole: the motor driver is swapped between builds every few seconds while the pole stays balanced"></canvas>
-        <div class="scope-foot">
-          <div><span class="label">Control cycles</span><b id="scyc">0</b></div>
-          <div><span class="label">Driver swaps</span><b id="sswap">0</b></div>
-          <div><span class="label">Client errors</span><b style="color:var(--ok)">0</b></div>
+        <div class="canvas-wrap">
+          <canvas id="hc" aria-label="Interactive cart-pole. Drag or click to push the pole. Use the buttons below to push a new driver build."></canvas>
+          <div class="hint" id="hint">drag the pole · then push a build</div>
+        </div>
+        <div class="mini" id="mini">
+          <span class="fill" id="minifill"></span>
+          <div class="mn" data-s="0"><i></i>SPAWN</div>
+          <div class="mn" data-s="1"><i></i>SHADOW</div>
+          <div class="mn" data-s="2"><i></i>HANDOFF</div>
+          <div class="mn" data-s="3"><i></i>WATCH</div>
+          <div class="mn" data-s="4"><i></i><span id="mres">RESULT</span></div>
+        </div>
+        <div class="simlog" id="simlog" aria-live="polite"><div>1.0.0 serving /dev/motor0 · balance loop running</div></div>
+        <div class="pushbar">
+          <button class="push" data-sc="good"><b><i class="sw" style="background:var(--ok)"></i>2.0.0</b><span>a real upgrade</span></button>
+          <button class="push" data-sc="bad"><b><i class="sw" style="background:var(--bad)"></i>2.0.1-bad</b><span>a units bug</span></button>
+          <button class="push" data-sc="slow"><b><i class="sw" style="background:var(--signal)"></i>2.0.2-slow</b><span>misses its budget</span></button>
+          <button class="push" data-sc="crash"><b><i class="sw" style="background:var(--dim)"></i>2.0.3-crash</b><span>skips shadow</span></button>
         </div>
       </div>
-      <p class="scope-note">In-browser simulation of the demo. The recorded numbers on this page come from QNX 8.0 running in QEMU.</p>
+      <p class="sim-note">In-browser model of the demo. Recorded numbers on this page come from QNX 8.0 in QEMU.</p>
     </div>
   </div>
 </header>
@@ -249,24 +338,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
       <span class="label">01 · The problem</span>
       <div>
         <h2>Today a driver fix<br>means a stop.</h2>
-        <p class="lede">A car parks for its update. A pump waits for a maintenance window. A line halts. Here is the same driver upgrade three ways.</p>
+        <p class="lede">A car parks for its update. A pump waits for a maintenance window. A line halts. Scroll to run the same driver upgrade three ways.</p>
       </div>
     </div>
-    <div class="lines" data-group>
+    <div class="lines" id="lines">
       <div class="line">
         <div class="name">Reboot<small>the usual way</small></div>
-        <div class="track"><i class="svc" style="left:0;width:38%"></i><i class="gap" data-l="service down" style="left:38%;width:26%"></i><i class="svc" style="left:64%;width:36%"></i></div>
-        <div class="out"><b>Seconds offline</b>every client reconnects</div>
+        <div class="track"><i class="svc" style="left:0;width:38%"></i><i class="gap" style="left:38%;width:26%" data-a=".38" data-b=".64"><em>service down</em></i><i class="svc" style="left:64%;width:36%"></i></div>
+        <div class="out"><b>Seconds offline</b><span class="lost" data-lost="0" data-ms="5200">0.0 s lost</span></div>
       </div>
       <div class="line">
         <div class="name">Restart the driver<small>HAM, client recovery</small></div>
-        <div class="track"><i class="svc" style="left:0;width:44%"></i><i class="gap" data-l="state lost" style="left:44%;width:9%"></i><i class="svc" style="left:53%;width:47%"></i></div>
-        <div class="out"><b>State starts from zero</b>clients see errors and retry</div>
+        <div class="track"><i class="svc" style="left:0;width:44%"></i><i class="gap" style="left:44%;width:9%" data-a=".44" data-b=".53"><em>state lost</em></i><i class="svc" style="left:53%;width:47%"></i></div>
+        <div class="out"><b>State starts from zero</b><span class="lost" data-lost="1" data-ms="1800">0.0 s lost</span></div>
       </div>
       <div class="line us">
         <div class="name">Baton<small>planned handoff</small></div>
-        <div class="track"><i class="svc" style="left:0;width:100%"></i><i class="tick" data-l="new build takes over" style="left:50%"></i></div>
-        <div class="out"><b>Clients held for µs</b>same fds, same state, no errors</div>
+        <div class="track"><i class="svc" style="left:0;width:100%"></i><i class="tick" style="left:50%"><em>new build takes over</em></i></div>
+        <div class="out"><b>Clients held for µs</b><span style="color:var(--ok)">same fds · same state · no errors</span></div>
       </div>
     </div>
   </div>
@@ -280,21 +369,21 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
         <h2>Four gates between<br>a build and your device.</h2>
       </div>
       <div class="proto-grid">
-        <div class="stack" aria-hidden="true">
-          <svg viewBox="0 0 520 520" id="stackSvg">
+        <div class="stack">
+          <svg viewBox="0 0 520 520" id="stackSvg" role="img" aria-label="The four stages of a Baton push, stacked">
             <g stroke="#2a2a2d" stroke-dasharray="3 5"><line x1="260" y1="40" x2="260" y2="480"/></g>
-            <g class="plate" data-i="3" transform="translate(0,330)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">COMMIT</text></g>
-            <g class="plate" data-i="2" transform="translate(0,225)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">WATCH</text></g>
-            <g class="plate" data-i="1" transform="translate(0,120)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">HANDOFF</text></g>
-            <g class="plate" data-i="0" transform="translate(0,15)"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">SHADOW</text></g>
-            <circle id="stackDot" cx="260" cy="75" r="5" fill="#f2a63b"/>
+            <g class="plate" data-i="3" transform="translate(0,330)"><g class="lift"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">COMMIT</text></g></g>
+            <g class="plate" data-i="2" transform="translate(0,225)"><g class="lift"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">WATCH</text></g></g>
+            <g class="plate" data-i="1" transform="translate(0,120)"><g class="lift"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">HANDOFF</text></g></g>
+            <g class="plate" data-i="0" transform="translate(0,15)"><g class="lift"><path class="side" d="M60 60 L260 150 L460 60 L460 74 L260 164 L60 74Z"/><path class="face" d="M260 -30 L460 60 L260 150 L60 60Z"/><text x="470" y="64">SHADOW</text></g></g>
+            <circle id="stackDot" cx="246" cy="75" r="5" fill="#f2a63b"/>
           </svg>
         </div>
         <div class="steps" id="steps">
-          <div class="step" data-i="0"><span class="n">01 · SHADOW</span><h3>Prove it on live traffic</h3><p>The old build keeps serving. Every request and register access it makes is copied to a ring in shared memory, and the new build replays them from the old build's state. One different register write and the push is refused.</p><code>shadow clean: 608 ops replayed, 0 diverged</code></div>
-          <div class="step" data-i="1"><span class="n">02 · HANDOFF</span><h3>Move state, path and connections</h3><p>The old build exports its state, the new one takes the pathname, and every open file descriptor is re-bound to it. Clients are held only while that happens.</p><code>clients held 378 µs (median of 20)</code></div>
-          <div class="step" data-i="2"><span class="n">03 · WATCH</span><h3>Hold it to a time budget</h3><p>For the watch window each operation is timed. The old build waits on standby with the state it handed over, ready to take back.</p><code>budget 1000 µs per op · old build on standby</code></div>
-          <div class="step" data-i="3"><span class="n">04 · COMMIT OR ROLL BACK</span><h3>Keep it, or give it all back</h3><p>A clean watch commits and retires the old build. A budget miss or a crash hands state, path and clients back to the old build while the system runs.</p><code>rolled back in 10 ms · standby resumed in 3 ms</code></div>
+          <button class="step" data-i="0"><span class="n">01 · SHADOW</span><h3>Prove it on live traffic</h3><div class="body"><div><p>The old build keeps serving. Every request and register access it makes is copied to a ring in shared memory, and the new build replays them from the old build's state. One different register write and the push is refused.</p><code>shadow clean: 608 ops replayed, 0 diverged</code></div></div></button>
+          <button class="step" data-i="1"><span class="n">02 · HANDOFF</span><h3>Move state, path and connections</h3><div class="body"><div><p>The old build exports its state, the new one takes the pathname, and every open file descriptor is re-bound to it. Clients are held only while that happens.</p><code>clients held 378 µs (median of 20)</code></div></div></button>
+          <button class="step" data-i="2"><span class="n">03 · WATCH</span><h3>Hold it to a time budget</h3><div class="body"><div><p>For the watch window each operation is timed. The old build waits on standby with the state it handed over, ready to take back.</p><code>budget 1000 µs per op · old build on standby</code></div></div></button>
+          <button class="step" data-i="3"><span class="n">04 · COMMIT OR ROLL BACK</span><h3>Keep it, or give it all back</h3><div class="body"><div><p>A clean watch commits and retires the old build. A budget miss or a crash hands state, path and clients back to the old build while the system runs.</p><code>rolled back in 10 ms · standby resumed in 3 ms</code></div></div></button>
         </div>
       </div>
     </div>
@@ -307,37 +396,45 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
       <span class="label">03 · Proof on QNX</span>
       <div>
         <h2>Four builds. Four<br>correct verdicts.</h2>
-        <p class="lede">Each one pushed onto <span class="mono">/dev/motor0</span> while a 200 Hz balance loop kept a pendulum upright through wind gusts, on QNX 8.0 in QEMU.</p>
+        <p class="lede">Each one pushed onto <span class="mono">/dev/motor0</span> while a 200 Hz balance loop kept a pendulum upright through wind gusts, on QNX 8.0 in QEMU. Hit replay on any card to run it in the simulator above.</p>
       </div>
     </div>
-    <div class="verdicts" data-group>
-      <article class="vcard">
+    <div class="verdicts" id="verdicts">
+      <article class="vcard" data-sc="good">
+        <button class="replay" data-sc="good">replay ↺</button>
         <span class="stamp ok">COMMITTED</span>
         <div><h3>A real upgrade</h3><div class="build">1.0.0 → 2.0.0 · new state layout</div></div>
         <p class="what">Shadow clean, state converted from ABI 1 to 2, clients moved.</p>
-        <div class="big">608<small>ops, 0 diverged</small></div>
-        <div class="log">cutover: 2.0.0 owns /dev/motor0 · committed</div>
+        <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none"><path d="M0 17 L200 17" stroke="#3a3a3f" fill="none"/><path class="sp" d="M0 17 C 20 8, 40 26, 60 17 S 100 10, 120 17 S 170 24, 200 17" stroke="#3fd68a" stroke-width="1.5" fill="none"/></svg>
+        <div class="big"><span data-count="608">608</span><small>ops replayed, 0 diverged</small></div>
+        <div class="log" data-type="cutover: 2.0.0 owns /dev/motor0 · committed"></div>
       </article>
-      <article class="vcard">
+      <article class="vcard" data-sc="bad">
+        <button class="replay" data-sc="bad">replay ↺</button>
         <span class="stamp bad">REFUSED</span>
         <div><h3>A units bug</h3><div class="build">2.0.1-bad · clamps force at 1/10</div></div>
         <p class="what">Caught on a gust, before it ever touched the motor.</p>
-        <div class="big">#366<small>write diverged</small></div>
-        <div class="log">live −20.0 N vs new −2.0 N · 2.0.0 never stopped serving</div>
+        <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none"><path d="M0 17 C 30 10, 60 24, 90 17 L 120 4" stroke="#9b9ba1" stroke-width="1.5" fill="none" class="sp"/><path d="M90 17 L 120 15 L200 15" stroke="#ff5a4e" stroke-width="1.5" fill="none" stroke-dasharray="3 3" class="sp"/></svg>
+        <div class="big">#<span data-count="366">366</span><small>write diverged</small></div>
+        <div class="log" data-type="live −20.0 N vs new −2.0 N · 2.0.0 never stopped serving"></div>
       </article>
-      <article class="vcard">
+      <article class="vcard" data-sc="slow">
+        <button class="replay" data-sc="slow">replay ↺</button>
         <span class="stamp warn">ROLLED BACK</span>
         <div><h3>A slow build</h3><div class="build">2.0.2-slow · 2 ms wait per command</div></div>
         <p class="what">Passed shadow, then blew its time budget in the watch window.</p>
-        <div class="big">2,004<small>µs vs 1,000 budget</small></div>
-        <div class="log">rolled back live in about 10 ms</div>
+        <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none"><path d="M0 22 L200 22" stroke="#f2a63b" stroke-dasharray="2 4" fill="none"/><path class="sp" d="M0 28 L60 27 L80 28 L100 26 L110 3 L120 27 L200 28" stroke="#9b9ba1" stroke-width="1.5" fill="none"/></svg>
+        <div class="big"><span data-count="2004">2,004</span><small>µs vs a 1,000 µs budget</small></div>
+        <div class="log" data-type="rolled back live in about 10 ms"></div>
       </article>
-      <article class="vcard">
+      <article class="vcard" data-sc="crash">
+        <button class="replay" data-sc="crash">replay ↺</button>
         <span class="stamp warn">RESUMED</span>
         <div><h3>A crashing build</h3><div class="build">2.0.3-crash · operator skipped shadow</div></div>
         <p class="what">Segfaulted during watch. The standby took everything back.</p>
-        <div class="big">3<small>ms to resume</small></div>
-        <div class="log">SIGSEGV · standby resumed · 0 motor errors</div>
+        <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none"><path class="sp" d="M0 17 L100 17" stroke="#9b9ba1" stroke-width="1.5" fill="none"/><path d="M100 4 L100 30" stroke="#ff5a4e" stroke-width="1.5"/><path class="sp" d="M103 17 L200 17" stroke="#3fd68a" stroke-width="1.5" fill="none"/></svg>
+        <div class="big"><span data-count="3">3</span><small>ms to resume</small></div>
+        <div class="log" data-type="SIGSEGV · standby resumed · 0 motor errors"></div>
       </article>
     </div>
   </div>
@@ -349,14 +446,21 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
       <span class="label">04 · Chaos</span>
       <h2 style="margin-top:20px">We tried to break it at every step.</h2>
       <p class="lede" style="margin-top:20px">One fault per upgrade: kill or stall either build at each point of the protocol. Every cell must end with one owner, the same client still running on the same descriptors, and the pole up.</p>
-      <div class="bignum" style="margin-top:40px" data-count="17">17<small> / 17</small></div>
+      <div class="bignum" style="margin-top:40px"><span id="passn">0</span><small> / 17</small></div>
+      <div class="runbar"><i id="runbar"></i></div>
       <div class="kpis">
-        <div><b>0</b><span>client errors</span></div>
-        <div><b>100</b><span>upgrades in a row</span></div>
-        <div><b>45,810</b><span>cycles, one process</span></div>
+        <div><b data-count="0">0</b><span>client errors</span></div>
+        <div><b data-count="100">100</b><span>upgrades in a row</span></div>
+        <div><b data-count="45810">45,810</b><span>cycles, one process</span></div>
       </div>
     </div>
-    <div class="cells" data-group id="cells"></div>
+    <div>
+      <div class="filters" role="group" aria-label="Filter chaos cells">
+        <button class="on" data-f="all">all 17</button><button data-f="in">new build faults</button><button data-f="out">running build faults</button>
+        <button class="rerun" id="rerun">run again ↺</button>
+      </div>
+      <div class="cells" id="cells"></div>
+    </div>
   </div>
 </section>
 
@@ -370,32 +474,32 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
       </div>
     </div>
     <div class="qnx-grid">
-      <svg class="diagram" viewBox="0 0 600 360" role="img" aria-label="The balance client sends messages to /dev/motor0; the path resolves to the old build, then to the new build, while batond supervises both">
-        <rect x="20" y="140" width="140" height="80" rx="8" fill="#141416" stroke="#3a3a3f"/>
+      <svg class="diagram" id="diagram" viewBox="0 0 600 360" role="img" aria-label="The balance client sends messages to /dev/motor0; the name moves from the old build to the new one while batond supervises both">
+        <rect class="box" data-k="client" x="20" y="140" width="140" height="80" rx="8"/>
         <text x="40" y="172" class="t-hi">balance</text><text x="40" y="196">fd 3 · fd 4</text>
-        <rect x="230" y="150" width="140" height="60" rx="30" fill="none" stroke="#9b9ba1" stroke-dasharray="4 4"/>
+        <rect class="box" data-k="path" x="230" y="150" width="140" height="60" rx="30" style="fill:none;stroke-dasharray:4 4"/>
         <text x="256" y="185" class="t-hi">/dev/motor0</text>
-        <line x1="160" y1="180" x2="230" y2="180" stroke="#9b9ba1"/>
+        <path class="wire" data-k="msg" id="wMsg" d="M160 180 L230 180"/>
         <text x="168" y="170">MsgSend</text>
-        <rect x="440" y="60" width="140" height="80" rx="8" fill="#141416" stroke="#3a3a3f"/>
-        <text x="460" y="92" class="t-hi">motor 1.0.0</text><text x="460" y="116">standby</text>
-        <rect x="440" y="220" width="140" height="80" rx="8" fill="rgba(242,166,59,.08)" stroke="#f2a63b"/>
-        <text x="460" y="252" class="t-sig">motor 2.0.0</text><text x="460" y="276">owner</text>
-        <path d="M370 172 C 410 160, 410 110, 440 100" fill="none" stroke="#3a3a3f" stroke-dasharray="3 4"/>
-        <path id="livePath" d="M370 188 C 410 200, 410 250, 440 260" fill="none" stroke="#f2a63b" stroke-width="1.5"/>
-        <circle r="4" fill="#f2a63b"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#livePath"/></animateMotion></circle>
-        <rect x="230" y="20" width="140" height="56" rx="8" fill="#141416" stroke="#3a3a3f"/>
+        <rect class="box" id="bOld" data-k="old" x="440" y="60" width="140" height="80" rx="8"/>
+        <text x="460" y="92" class="t-hi">motor 1.0.0</text><text x="460" y="116" id="tOld">owner</text>
+        <rect class="box" id="bNew" data-k="new" x="440" y="220" width="140" height="80" rx="8"/>
+        <text x="460" y="252" class="t-hi">motor 2.0.0</text><text x="460" y="276" id="tNew">incoming</text>
+        <path class="wire" id="wOld" d="M370 172 C 410 160, 410 110, 440 100"/>
+        <path class="wire" id="wNew" d="M370 188 C 410 200, 410 250, 440 260" stroke-dasharray="3 4"/>
+        <rect class="box" data-k="batond" x="230" y="20" width="140" height="56" rx="8"/>
         <text x="262" y="53" class="t-hi">batond</text>
-        <line x1="370" y1="48" x2="440" y2="90" stroke="#2a2a2d"/><line x1="370" y1="56" x2="440" y2="240" stroke="#2a2a2d"/>
-        <text x="230" y="340">the client never re-opens; the name moves under it</text>
+        <path class="wire" data-k="sup" d="M370 48 L440 90"/><path class="wire" data-k="sup" d="M370 56 L440 240"/>
+        <circle id="pkt" r="4" fill="#f2a63b" cx="160" cy="180"/>
+        <text x="230" y="340" id="dcap">messages go to 1.0.0</text>
       </svg>
-      <div class="apis">
-        <div class="api"><code>resmgr_attach</code><span>newest registration wins the pathname</span></div>
-        <div class="api"><code>_RESMGR_DETACH_PATHNAME</code><span>drop the name, keep live connections</span></div>
-        <div class="api"><code>MsgSend · MsgReply</code><span>state transfer and relayed requests</span></div>
-        <div class="api"><code>ConnectClientInfoExt</code><span>who is asking, for budget pulses</span></div>
-        <div class="api"><code>posix_spawn · pulses</code><span>start builds, catch deaths in µs</span></div>
-        <div class="api"><code>slog2</code><span>audit trail of every decision</span></div>
+      <div class="apis" id="apis">
+        <div class="api" data-hl="path old new"><code>resmgr_attach</code><span>newest registration wins the pathname</span></div>
+        <div class="api" data-hl="path old"><code>_RESMGR_DETACH_PATHNAME</code><span>drop the name, keep live connections</span></div>
+        <div class="api" data-hl="msg client"><code>MsgSend · MsgReply</code><span>state transfer and relayed requests</span></div>
+        <div class="api" data-hl="batond sup"><code>ConnectClientInfoExt</code><span>who is asking, for budget pulses</span></div>
+        <div class="api" data-hl="batond sup new"><code>posix_spawn · pulses</code><span>start builds, catch deaths in µs</span></div>
+        <div class="api" data-hl="batond"><code>slog2</code><span>audit trail of every decision</span></div>
       </div>
     </div>
   </div>
@@ -408,24 +512,13 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 24px; justify-content: space
       <h2 style="margin-top:20px">One push,<br>on your target.</h2>
       <p class="lede" style="margin-top:20px">Build with qcc, boot the QNX 8.0 image, start the demo, and push builds at it while it runs.</p>
       <div class="ctas">
-        <a class="btn primary" href="/">Open the live console <span class="arr">→</span></a>
+        <a class="btn primary magnet" href="/">Open the live console <span class="arr">→</span></a>
+        <a class="btn magnet" href="#sim">Back to the simulator</a>
       </div>
     </div>
-    <div class="term" data-reveal>
-      <div class="tt"><i></i><i></i><i></i></div>
-<pre><span class="c1"># on the host</span>
-make qnx ARCH=aarch64le
-scripts/build-image.sh &amp;&amp; scripts/run-qemu-mac.sh --headless &amp;
-scripts/vm.sh deploy
-
-<span class="c1"># on QNX</span>
-sh ./demo.sh 10.0.2.2
-<span class="c2">baton push</span> /dev/motor0 ./motor-2.0.0
-<span class="c1">  shadow clean: 608 ops replayed, 0 diverged; handing over</span>
-<span class="c1">  cutover: 2.0.0 owns /dev/motor0; 1 connection(s) moved</span>
-<span class="c3">  result: committed</span>
-sh ./chaos.sh
-<span class="c3">  17 of 17 cells pass</span></pre>
+    <div class="term" id="term">
+      <div class="tt"><i></i><i></i><i></i><button class="copy" id="copy">copy</button></div>
+      <pre id="termpre" aria-label="Commands to build and run Baton"></pre>
     </div>
   </div>
 </section>
@@ -439,8 +532,336 @@ sh ./chaos.sh
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script src="https://unpkg.com/lenis@1.1.13/dist/lenis.min.js"></script>
 <script>
-/* ------------------------------------------------ chaos cells (real run, docs/chaos-matrix.md) */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const HOVER = matchMedia("(hover: hover)").matches;
+const fmt = new Intl.NumberFormat("en-US");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const HAS_GSAP = !!(window.gsap && window.ScrollTrigger);
+if (HAS_GSAP) gsap.registerPlugin(ScrollTrigger);
+
+/* ================================================================ smooth scroll */
+let lenis = null;
+if (!REDUCE && window.Lenis) {
+  lenis = new Lenis({ lerp: 0.1, smoothWheel: true });
+  if (HAS_GSAP) {
+    lenis.on("scroll", ScrollTrigger.update);
+    gsap.ticker.add((t) => lenis.raf(t * 1000));
+    gsap.ticker.lagSmoothing(0);
+  } else {
+    const loop = (t) => { lenis.raf(t); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+}
+function goTo(target) {
+  const el = typeof target === "string" ? $(target) : target;
+  if (!el) return;
+  if (lenis) lenis.scrollTo(el, { offset: -72, duration: 1.2 });
+  else el.scrollIntoView({ behavior: REDUCE ? "auto" : "smooth" });
+}
+$$('a[href^="#"]').forEach((a) => a.addEventListener("click", (e) => {
+  const id = a.getAttribute("href");
+  if (id.length > 1 && $(id)) { e.preventDefault(); goTo(id); history.replaceState(null, "", id); }
+}));
+
+/* ================================================================ nav: solid, progress, active pill */
+const nav = $("#nav"), progress = $("#progress"), pill = $("#pill");
+const navLinks = $$("#links a");
+function onScroll() {
+  const y = scrollY, max = document.documentElement.scrollHeight - innerHeight;
+  nav.classList.toggle("solid", y > 24);
+  progress.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
+  let cur = null;
+  for (const a of navLinks) { const s = $(a.getAttribute("href")); if (s && s.getBoundingClientRect().top < innerHeight * 0.45) cur = a; }
+  navLinks.forEach((a) => a.classList.toggle("on", a === cur));
+  if (cur) { pill.style.opacity = 1; pill.style.width = cur.offsetWidth + "px"; pill.style.transform = `translateX(${cur.offsetLeft}px)`; }
+  else pill.style.opacity = 0;
+}
+addEventListener("scroll", onScroll, { passive: true });
+onScroll();
+
+/* ================================================================ magnetic buttons */
+if (HOVER && !REDUCE) {
+  $$(".magnet").forEach((b) => {
+    b.addEventListener("pointermove", (e) => {
+      const r = b.getBoundingClientRect();
+      const dx = (e.clientX - r.left - r.width / 2) / r.width, dy = (e.clientY - r.top - r.height / 2) / r.height;
+      b.style.transform = `translate(${dx * 6}px, ${dy * 5}px)`;
+    });
+    b.addEventListener("pointerleave", () => { b.style.transform = ""; });
+  });
+}
+
+/* ================================================================ count-up */
+function countUp(el, dur = 1.2) {
+  const end = +el.dataset.count, start = performance.now();
+  if (REDUCE || !end) { el.textContent = fmt.format(end); return; }
+  const tick = (t) => {
+    const p = Math.min(1, (t - start) / (dur * 1000)), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmt.format(Math.round(end * e));
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+const countIO = new IntersectionObserver((es) => es.forEach((en) => {
+  if (en.isIntersecting) { countUp(en.target); countIO.unobserve(en.target); }
+}), { threshold: 0.6 });
+$$("[data-count]").forEach((el) => countIO.observe(el));
+
+/* ================================================================ HERO SIMULATOR */
+const hc = $("#hc"), g = hc.getContext("2d");
+const K = [-31.1873, -35.0455, -189.9571, -42.9084];
+const DT = 0.005; // 200 Hz control loop, like the QNX demo
+const real = { x: 0, xd: 0, th: 0.04, thd: 0, f: 0 };
+let ghost = null;          // the new build's shadow copy: { x, xd, th, thd, f, law, color, alpha, fall }
+let cycles = 0, ver = "1.0.0", flash = 0, flashCol = "#f2a63b", trail = [];
+let running = false, simVisible = true, lastT = performance.now(), gustAt = 3, simT = 0, dragging = null;
+
+function lawGood(s) { return -(K[0] * s.x + K[1] * s.xd + K[2] * s.th + K[3] * s.thd); }
+function stepState(s, f, dt) {
+  const M = 1, m = .25, l = .5, gr = 9.81, st = Math.sin(s.th), ct = Math.cos(s.th);
+  const tmp = (f - .5 * s.xd + m * l * s.thd * s.thd * st) / (M + m);
+  const thdd = (gr * st - ct * tmp) / (l * (4 / 3 - m * ct * ct / (M + m)));
+  const xdd = tmp - m * l * thdd * ct / (M + m);
+  s.x += s.xd * dt; s.xd += xdd * dt; s.th += s.thd * dt; s.thd += thdd * dt;
+}
+function controlCycle() {
+  real.f = Math.max(-20, Math.min(20, lawGood(real)));
+  for (let j = 0; j < 4; j++) stepState(real, real.f, DT / 4);
+  if (ghost) {
+    if (!ghost.fall) ghost.f = ghost.law(ghost);
+    else ghost.f = 0;
+    for (let j = 0; j < 4; j++) stepState(ghost, ghost.f, DT / 4);
+    if (Math.abs(ghost.th) > 1.4) ghost.th = Math.sign(ghost.th) * 1.4, ghost.thd = 0;
+  }
+  // keep the real cart on the rail if a user flings it
+  if (Math.abs(real.x) > 1.05) { real.x = Math.sign(real.x) * 1.05; real.xd *= -0.3; }
+  cycles++;
+}
+function gust(v) { real.thd += v; if (ghost) ghost.thd += v; }
+
+function render() {
+  const dpr = devicePixelRatio || 1, w = hc.clientWidth, h = hc.clientHeight;
+  if (hc.width !== w * dpr || hc.height !== h * dpr) { hc.width = w * dpr; hc.height = h * dpr; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const scale = w / 2.6, ground = h - 44, cx = w / 2;
+  g.strokeStyle = "#17171a"; g.lineWidth = 1;
+  for (let x = cx % 36; x < w; x += 36) { g.beginPath(); g.moveTo(x + .5, 0); g.lineTo(x + .5, ground); g.stroke(); }
+  for (let y = ground % 36; y < ground; y += 36) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(w, y + .5); g.stroke(); }
+  g.strokeStyle = "#3a3a3f"; g.beginPath(); g.moveTo(cx - 1.1 * scale, ground + .5); g.lineTo(cx + 1.1 * scale, ground + .5); g.stroke();
+  for (let m = -1; m <= 1.01; m += .25) { g.fillStyle = "#3a3a3f"; g.fillRect(Math.round(cx + m * scale), ground + 1, 1, 5); }
+
+  const geo = (s) => {
+    const cartX = cx + s.x * scale, pivotY = ground - 30, L = Math.min(scale * .95, pivotY - 26);
+    return { cartX, pivotY, tipX: cartX + L * Math.sin(s.th), tipY: pivotY - L * Math.cos(s.th), L };
+  };
+  const R = geo(real);
+  // ghost (shadow build) behind the real pole
+  if (ghost && ghost.alpha > 0.01) {
+    const G = geo(ghost);
+    g.globalAlpha = ghost.alpha;
+    g.setLineDash([5, 5]); g.strokeStyle = ghost.color; g.lineWidth = 1.5;
+    g.beginPath(); g.roundRect(G.cartX - 36, ground - 33, 72, 29, 5); g.stroke();
+    g.lineWidth = 3; g.beginPath(); g.moveTo(G.cartX, G.pivotY); g.lineTo(G.tipX, G.tipY); g.stroke();
+    g.setLineDash([]);
+    g.beginPath(); g.arc(G.tipX, G.tipY, 7, 0, 7); g.stroke();
+    g.globalAlpha = 1;
+  }
+  g.setLineDash([3, 4]); g.strokeStyle = "#3a3a3f"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(R.cartX + .5, R.pivotY); g.lineTo(R.cartX + .5, R.pivotY - R.L - 12); g.stroke(); g.setLineDash([]);
+  // angle arc
+  g.strokeStyle = "#f2a63b"; g.lineWidth = 1.5;
+  g.beginPath(); g.arc(R.cartX, R.pivotY, 42, -Math.PI / 2, -Math.PI / 2 + real.th, real.th < 0); g.stroke();
+  // trail
+  trail.push([R.tipX, R.tipY]); if (trail.length > 36) trail.shift();
+  for (let i = 1; i < trail.length; i++) {
+    g.strokeStyle = `rgba(237,237,237,${(i / trail.length) * 0.22})`; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(trail[i - 1][0], trail[i - 1][1]); g.lineTo(trail[i][0], trail[i][1]); g.stroke();
+  }
+  // cart
+  g.fillStyle = "#1b1b1e"; g.strokeStyle = "#3a3a3f"; g.lineWidth = 1;
+  g.beginPath(); g.roundRect(R.cartX - 36, ground - 33, 72, 29, 5); g.fill(); g.stroke();
+  g.fillStyle = "#3a3a3f"; for (const wx of [-20, 20]) { g.beginPath(); g.arc(R.cartX + wx, ground - 3, 4, 0, 7); g.fill(); }
+  // force arrow
+  const fpx = Math.max(-70, Math.min(70, real.f * 3.5));
+  if (Math.abs(fpx) > 2) {
+    const y = ground - 18, x0 = R.cartX + Math.sign(fpx) * 40;
+    g.strokeStyle = "#9b9ba1"; g.fillStyle = "#9b9ba1"; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(x0, y); g.lineTo(x0 + fpx, y); g.stroke();
+    g.beginPath(); g.moveTo(x0 + fpx, y); g.lineTo(x0 + fpx - Math.sign(fpx) * 6, y - 4); g.lineTo(x0 + fpx - Math.sign(fpx) * 6, y + 4); g.fill();
+  }
+  // pole
+  g.strokeStyle = "#ededed"; g.lineWidth = 5; g.lineCap = "round";
+  g.beginPath(); g.moveTo(R.cartX, R.pivotY); g.lineTo(R.tipX, R.tipY); g.stroke();
+  g.fillStyle = "#ededed"; g.beginPath(); g.arc(R.tipX, R.tipY, dragging ? 10 : 8, 0, 7); g.fill();
+  g.fillStyle = "#f2a63b"; g.beginPath(); g.arc(R.cartX, R.pivotY, 4, 0, 7); g.fill();
+  if (flash > 0) {
+    g.globalAlpha = flash; g.strokeStyle = flashCol; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(R.cartX, R.pivotY, 16 + (1 - flash) * 90, 0, 7); g.stroke(); g.globalAlpha = 1;
+    flash = Math.max(0, flash - .018);
+  }
+  g.fillStyle = "#82828a"; g.font = '11px "Geist Mono", ui-monospace, monospace';
+  g.fillText(`θ ${(real.th * 180 / Math.PI).toFixed(2)}°`, 14, 22);
+  g.fillText(`F ${real.f.toFixed(1)} N`, 14, 40);
+  g.textAlign = "right"; g.fillText(`${fmt.format(cycles)} cycles`, w - 14, 22); g.textAlign = "left";
+  if (ghost && ghost.alpha > 0.05) { g.fillStyle = ghost.color; g.fillText(`shadow F ${ghost.f.toFixed(1)} N`, 14, 58); }
+}
+
+function frame(t) {
+  const dt = Math.min(0.05, (t - lastT) / 1000); lastT = t;
+  if (simVisible) {
+    simT += dt;
+    const n = Math.max(1, Math.round(dt / DT));
+    for (let i = 0; i < n; i++) controlCycle();
+    if (simT > gustAt && !dragging) { gust(Math.random() > .5 ? .45 : -.45); gustAt = simT + 3.5 + Math.random() * 2; }
+    if (ghost && ghost.fade) ghost.alpha = Math.max(0, ghost.alpha - dt * 0.8);
+    if (ghost && ghost.alpha <= 0.01 && ghost.fade) ghost = null;
+    render();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+new IntersectionObserver(([e]) => { simVisible = e.isIntersecting; lastT = performance.now(); }).observe(hc);
+
+/* drag / click to push the pole */
+let lastPX = 0, lastPT = 0;
+hc.addEventListener("pointerdown", (e) => {
+  dragging = { id: e.pointerId }; lastPX = e.clientX; lastPT = performance.now();
+  hc.setPointerCapture(e.pointerId); hc.classList.add("drag"); $("#hint").classList.add("gone");
+});
+hc.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  const now = performance.now(), dx = e.clientX - lastPX, dtm = Math.max(8, now - lastPT);
+  const v = Math.max(-1.2, Math.min(1.2, (dx / dtm) * 0.25));
+  real.thd += v * 0.6; if (ghost) ghost.thd += v * 0.6;
+  lastPX = e.clientX; lastPT = now;
+});
+const endDrag = (e) => {
+  if (!dragging) return;
+  if (performance.now() - lastPT < 220 && Math.abs(e.clientX - lastPX) < 2) gust(e.offsetX < hc.clientWidth / 2 ? -.35 : .35);
+  dragging = null; hc.classList.remove("drag");
+};
+hc.addEventListener("pointerup", endDrag);
+hc.addEventListener("pointercancel", endDrag);
+
+/* the push state machine */
+const simbox = $("#simbox"), chip = $("#chip"), gchip = $("#ghostchip"), simlog = $("#simlog");
+function log(text, cls) {
+  const d = document.createElement("div");
+  d.textContent = text; if (cls) d.className = cls;
+  simlog.appendChild(d);
+  while (simlog.children.length > 3) simlog.firstChild.remove();
+}
+function stage(i, cls, skip = []) {
+  $$(".mn").forEach((el, k) => { el.className = "mn" + (skip.includes(k) ? "" : k < i ? " done" : k === i ? " " + (cls || "now") : ""); });
+  $("#minifill").style.transform = `scaleX(${Math.max(0, Math.min(4, i)) / 4})`;
+}
+function box(state) { simbox.className = "sim" + (state ? " st-" + state : ""); }
+const otherVer = () => (ver === "1.0.0" ? "2.0.0" : "1.0.0");
+function handoffFlash(col) { flash = 1; flashCol = col; }
+
+async function push(sc) {
+  if (running) return;
+  running = true;
+  $$(".push").forEach((b) => { b.disabled = true; b.classList.toggle("active", b.dataset.sc === sc); });
+  $("#hint").classList.add("gone");
+  const names = { good: otherVer(), bad: "2.0.1-bad", slow: "2.0.2-slow", crash: "2.0.3-crash" };
+  const nv = names[sc], old = ver;
+  $("#mres").textContent = "RESULT"; box("run"); stage(0);
+  log(`push ${old} → /dev/motor0: started ${nv}`, "k-sig");
+  await sleep(700);
+
+  if (sc !== "crash") {
+    stage(1);
+    const law = sc === "bad" ? (s) => Math.max(-2, Math.min(2, lawGood(s))) : (s) => Math.max(-20, Math.min(20, lawGood(s)));
+    ghost = { ...real, law, color: "#f2a63b", alpha: .85, fade: false, fall: false };
+    gchip.hidden = false; gchip.textContent = `${nv} shadow`;
+    log(`${nv} replaying live traffic from ${old}`);
+    if (sc === "bad") { await sleep(500); gust(real.thd > 0 ? .55 : -.55); }
+    let diverged = false, first = null;
+    const t0 = performance.now(), c0 = cycles;
+    while (performance.now() - t0 < 2400) {
+      await sleep(60);
+      if (sc !== "bad") continue;
+      if (!first && Math.abs(ghost.f - real.f) > 0.5) first = { live: real.f, nw: ghost.f, op: cycles - c0 };
+      // let the shadow visibly drift before calling it, so the eye sees why
+      if (first && (Math.abs(ghost.th - real.th) > 0.08 || performance.now() - t0 > 2000)) { diverged = true; break; }
+    }
+    const ops = cycles - c0;
+    if (diverged) {
+      ghost.color = "#ff5a4e"; ghost.fall = true;
+      stage(4, "bad", [2, 3]); $("#mres").textContent = "REFUSED"; box("bad");
+      log(`write #${first.op} differs: live ${first.live.toFixed(1)} N, new ${first.nw.toFixed(1)} N`, "k-bad");
+      await sleep(900);
+      log(`refused ${nv} · ${old} never stopped serving`, "k-bad");
+      await sleep(1400); ghost.fade = true; gchip.hidden = true;
+      return done();
+    }
+    log(`shadow clean: ${ops} ops replayed, 0 diverged`, "k-ok");
+    ghost.fade = true; gchip.hidden = true;
+    await sleep(500);
+  } else {
+    log("operator skipped shadow (--no-shadow)", "k-sig");
+    await sleep(500);
+  }
+
+  stage(2); handoffFlash("#f2a63b");
+  chip.classList.add("amber"); chip.textContent = nv; ver = nv;
+  const hold = 300 + Math.round(Math.random() * 200);
+  log(`handoff: ${nv} owns /dev/motor0 · clients held ${hold} µs`, "k-sig");
+  await sleep(700);
+  stage(3); log(`watching ${nv} · budget 1,000 µs per op · ${old} on standby`);
+  await sleep(sc === "good" ? 1800 : 1100);
+
+  if (sc === "good") {
+    stage(4, "ok"); $("#mres").textContent = "COMMIT"; box("ok");
+    chip.classList.remove("amber");
+    log(`committed: ${nv} is live · 0 budget misses`, "k-ok");
+    await sleep(1600);
+    return done();
+  }
+  if (sc === "slow") log(`budget miss: op took 2,004 µs (budget 1,000)`, "k-bad");
+  else log(`${nv} crashed: SIGSEGV`, "k-bad");
+  chip.classList.remove("amber"); chip.classList.add("red");
+  await sleep(500);
+  handoffFlash("#ff5a4e");
+  ver = old; chip.classList.remove("red"); chip.textContent = old;
+  stage(4, "bad"); $("#mres").textContent = sc === "slow" ? "ROLLBACK" : "RESUMED"; box("bad");
+  log(sc === "slow" ? `rolled back: ${old} serving again in 10 ms` : `standby ${old} resumed in 3 ms · 0 client errors`, "k-ok");
+  await sleep(1600);
+  done();
+}
+function done() {
+  running = false; box(""); stage(-1);
+  $$(".push").forEach((b) => { b.disabled = false; b.classList.remove("active"); });
+  $$(".push")[0].querySelector("b").lastChild.textContent = otherVer();
+}
+$$(".push").forEach((b) => b.addEventListener("click", () => push(b.dataset.sc)));
+
+/* ================================================================ verdict cards: tilt, spotlight, replay, typed log */
+$$(".vcard").forEach((c) => {
+  if (HOVER && !REDUCE) {
+    c.addEventListener("pointermove", (e) => {
+      const r = c.getBoundingClientRect(), px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+      c.style.setProperty("--mx", px * 100 + "%"); c.style.setProperty("--my", py * 100 + "%");
+      c.style.transform = `perspective(900px) rotateX(${(0.5 - py) * 5}deg) rotateY(${(px - 0.5) * 6}deg)`;
+    });
+    c.addEventListener("pointerleave", () => { c.style.transform = ""; });
+  }
+});
+$$(".replay").forEach((b) => b.addEventListener("click", async () => {
+  goTo("#sim"); await sleep(lenis ? 1100 : 500); push(b.dataset.sc);
+}));
+function typeInto(el, text, speed = 14) {
+  if (REDUCE) { el.textContent = text; return; }
+  el.textContent = ""; let i = 0;
+  const t = setInterval(() => { el.textContent = text.slice(0, ++i); if (i >= text.length) clearInterval(t); }, speed);
+}
+
+/* ================================================================ chaos test run */
 const CELLS = [
   ["in.boot:kill", "dies before hello", "old keeps serving"],
   ["in.shadow:kill", "dies while replaying", "old keeps serving"],
@@ -460,121 +881,180 @@ const CELLS = [
   ["out.adopt:kill", "old dies re-binding", "new promoted"],
   ["out.standby:kill", "standby dies in watch", "committed"],
 ];
-const cellsEl = document.getElementById("cells");
-for (const [n, what, res] of CELLS) {
+const cellsEl = $("#cells");
+const cellEls = CELLS.map(([n, what, res]) => {
   const d = document.createElement("div");
-  d.className = "c";
-  d.innerHTML = "<i>PASS</i><b></b><span></span><br><span></span>";
+  d.className = "c"; d.dataset.g = n.split(".")[0];
+  d.innerHTML = "<i>QUEUED</i><b></b><span></span><br><span></span>";
   d.children[1].textContent = n; d.children[2].textContent = what; d.children[4].textContent = "→ " + res;
-  cellsEl.appendChild(d);
-}
-
-/* ------------------------------------------------ hero simulation */
-const hc = document.getElementById("hc"), g = hc.getContext("2d");
-const S = { x: 0, xd: 0, th: 0.05, thd: 0, f: 0, cycles: 0, swaps: 0, ver: "1.0.0", flash: 0, t: 0, nextGust: 2.5, nextSwap: 4 };
-const K = [-31.1873, -35.0455, -189.9571, -42.9084];
-const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-function phys(f, dt) {
-  const M = 1, m = .25, l = .5, gr = 9.81, st = Math.sin(S.th), ct = Math.cos(S.th);
-  const tmp = (f - .5 * S.xd + m * l * S.thd * S.thd * st) / (M + m);
-  const thdd = (gr * st - ct * tmp) / (l * (4 / 3 - m * ct * ct / (M + m)));
-  const xdd = tmp - m * l * thdd * ct / (M + m);
-  S.x += S.xd * dt; S.xd += xdd * dt; S.th += S.thd * dt; S.thd += thdd * dt;
-}
-const chip = document.getElementById("schip"), sstate = document.getElementById("sstate");
-const fmt = new Intl.NumberFormat("en-US");
-function swap() {
-  S.ver = S.ver === "1.0.0" ? "2.0.0" : "1.0.0";
-  S.swaps++; S.flash = 1;
-  chip.classList.add("swap"); sstate.textContent = "handoff";
-  chip.textContent = S.ver;
-  setTimeout(() => { chip.classList.remove("swap"); sstate.textContent = "serving"; }, 700);
-  document.getElementById("sswap").textContent = S.swaps;
-}
-let last = performance.now();
-function frame(t) {
-  const dt = Math.min(0.05, (t - last) / 1000); last = t;
-  if (!reduce) {
-    S.t += dt;
-    const steps = Math.round(dt / 0.005);
-    for (let i = 0; i < steps; i++) {
-      S.f = Math.max(-20, Math.min(20, -(K[0] * S.x + K[1] * S.xd + K[2] * S.th + K[3] * S.thd)));
-      for (let j = 0; j < 4; j++) phys(S.f, 0.00125);
-      S.cycles++;
-    }
-    if (S.t > S.nextGust) { S.thd += (Math.random() > .5 ? .5 : -.5); S.nextGust = S.t + 3; }
-    if (S.t > S.nextSwap) { swap(); S.nextSwap = S.t + 5; }
-    document.getElementById("scyc").textContent = fmt.format(S.cycles);
+  d.title = `${n}: ${what}. Result: ${res}. One owner, client intact, pole up.`;
+  cellsEl.appendChild(d); return d;
+});
+let chaosRun = 0;
+async function runChaos() {
+  const my = ++chaosRun;
+  cellEls.forEach((c) => { c.classList.remove("run", "pass"); c.firstChild.textContent = "QUEUED"; });
+  $("#passn").textContent = "0"; $("#runbar").style.transform = "scaleX(0)";
+  for (let i = 0; i < cellEls.length; i++) {
+    if (my !== chaosRun) return;
+    const c = cellEls[i];
+    c.classList.add("run"); c.firstChild.textContent = "RUNNING";
+    await sleep(REDUCE ? 0 : 150);
+    c.classList.remove("run"); c.classList.add("pass"); c.firstChild.textContent = "PASS";
+    $("#passn").textContent = i + 1;
+    $("#runbar").style.transform = `scaleX(${(i + 1) / cellEls.length})`;
+    $("#runbar").style.transition = "transform 150ms linear";
   }
-  render();
-  requestAnimationFrame(frame);
 }
-function render() {
-  const dpr = devicePixelRatio || 1, w = hc.clientWidth, h = hc.clientHeight;
-  if (hc.width !== w * dpr || hc.height !== h * dpr) { hc.width = w * dpr; hc.height = h * dpr; }
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-  const scale = w / 2.6, ground = h - 50, cx = w / 2;
-  g.strokeStyle = "#18181b"; g.lineWidth = 1;
-  for (let x = cx % 36; x < w; x += 36) { g.beginPath(); g.moveTo(x + .5, 0); g.lineTo(x + .5, ground); g.stroke(); }
-  for (let y = ground % 36; y < ground; y += 36) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(w, y + .5); g.stroke(); }
-  g.strokeStyle = "#3a3a3f"; g.beginPath(); g.moveTo(cx - 1.1 * scale, ground + .5); g.lineTo(cx + 1.1 * scale, ground + .5); g.stroke();
-  for (let m = -1; m <= 1.01; m += .25) { g.fillStyle = "#3a3a3f"; g.fillRect(Math.round(cx + m * scale), ground + 1, 1, 5); }
-  const cartX = cx + S.x * scale, pivotY = ground - 30, L = Math.min(scale * .95, pivotY - 30);
-  const tipX = cartX + L * Math.sin(S.th), tipY = pivotY - L * Math.cos(S.th);
-  g.setLineDash([3, 4]); g.strokeStyle = "#3a3a3f"; g.beginPath(); g.moveTo(cartX + .5, pivotY); g.lineTo(cartX + .5, pivotY - L - 12); g.stroke(); g.setLineDash([]);
-  g.fillStyle = "#1b1b1e"; g.strokeStyle = "#3a3a3f"; g.beginPath(); g.roundRect(cartX - 36, ground - 33, 72, 29, 5); g.fill(); g.stroke();
-  g.fillStyle = "#3a3a3f"; for (const wx of [-20, 20]) { g.beginPath(); g.arc(cartX + wx, ground - 3, 4, 0, 7); g.fill(); }
-  g.strokeStyle = "#ededed"; g.lineWidth = 5; g.lineCap = "round";
-  g.beginPath(); g.moveTo(cartX, pivotY); g.lineTo(tipX, tipY); g.stroke();
-  g.fillStyle = "#ededed"; g.beginPath(); g.arc(tipX, tipY, 8, 0, 7); g.fill();
-  g.fillStyle = "#f2a63b"; g.beginPath(); g.arc(cartX, pivotY, 4, 0, 7); g.fill();
-  if (S.flash > 0) {
-    g.globalAlpha = S.flash; g.strokeStyle = "#f2a63b"; g.lineWidth = 1.5;
-    g.beginPath(); g.arc(cartX, pivotY, 16 + (1 - S.flash) * 80, 0, 7); g.stroke(); g.globalAlpha = 1;
-    S.flash = Math.max(0, S.flash - .02);
-  }
-  g.fillStyle = "#82828a"; g.font = '11px "Geist Mono", ui-monospace, monospace';
-  g.fillText(`θ ${(S.th * 180 / Math.PI).toFixed(2)}°`, 14, 22);
-  g.fillText(`F ${S.f.toFixed(1)} N`, 14, 40);
-}
-requestAnimationFrame(frame);
+new IntersectionObserver(([e], o) => { if (e.isIntersecting) { runChaos(); o.disconnect(); } }, { threshold: 0.35 }).observe(cellsEl);
+$("#rerun").addEventListener("click", runChaos);
+$$(".filters [data-f]").forEach((b) => b.addEventListener("click", () => {
+  $$(".filters [data-f]").forEach((x) => x.classList.toggle("on", x === b));
+  cellEls.forEach((c) => c.classList.toggle("dim", b.dataset.f !== "all" && c.dataset.g !== b.dataset.f));
+}));
 
-/* ------------------------------------------------ nav */
-const nav = document.getElementById("nav");
-addEventListener("scroll", () => nav.classList.toggle("solid", scrollY > 24), { passive: true });
-
-/* ------------------------------------------------ protocol stack state */
-const plates = [...document.querySelectorAll(".plate")], stepEls = [...document.querySelectorAll(".step")];
-const dot = document.getElementById("stackDot");
+/* ================================================================ protocol stack */
+const plates = $$(".plate"), stepEls = $$(".step"), dot = $("#stackDot");
 const plateY = [75, 180, 285, 390];
+let curStage = -1;
 function setStage(i) {
+  if (i === curStage) return; curStage = i;
   plates.forEach((p) => { const k = +p.dataset.i; p.classList.toggle("on", k === i); p.classList.toggle("past", k < i); });
   stepEls.forEach((s) => s.classList.toggle("on", +s.dataset.i === i));
-  dot.setAttribute("cy", plateY[Math.max(0, i)]);
+  if (HAS_GSAP && !REDUCE) gsap.to(dot, { attr: { cy: plateY[i] }, duration: .5, ease: "power3.out" });
+  else dot.setAttribute("cy", plateY[i]);
 }
 setStage(0);
+let protoST = null;
+function jumpStage(i) {
+  if (protoST) { const y = protoST.start + (protoST.end - protoST.start) * ((i + 0.5) / 4); lenis ? lenis.scrollTo(y, { duration: 1 }) : scrollTo({ top: y, behavior: "smooth" }); }
+  else setStage(i);
+}
+stepEls.forEach((s) => s.addEventListener("click", () => jumpStage(+s.dataset.i)));
+plates.forEach((p) => p.addEventListener("click", () => jumpStage(+p.dataset.i)));
 
-/* ------------------------------------------------ motion (GSAP; page is complete without it) */
-if (window.gsap && window.ScrollTrigger) {
-  gsap.registerPlugin(ScrollTrigger);
+/* ================================================================ QNX diagram: the name moves */
+const wOld = $("#wOld"), wNew = $("#wNew"), pkt = $("#pkt"), bOld = $("#bOld"), bNew = $("#bNew");
+let owner = "old", pktT = 0, lastDT = performance.now(), diagVisible = false;
+function setOwner(o) {
+  owner = o;
+  const own = o === "old";
+  wOld.classList.toggle("live", own); wNew.classList.toggle("live", !own);
+  wOld.setAttribute("stroke-dasharray", own ? "" : "3 4"); wNew.setAttribute("stroke-dasharray", own ? "3 4" : "");
+  bOld.classList.toggle("own", own); bNew.classList.toggle("own", !own);
+  $("#tOld").textContent = own ? "owner" : "standby"; $("#tNew").textContent = own ? "incoming" : "owner";
+  $("#dcap").textContent = own ? "messages go to 1.0.0" : "same fds, now served by 2.0.0";
+}
+setOwner("old");
+function diagFrame(t) {
+  const dt = (t - lastDT) / 1000; lastDT = t;
+  if (diagVisible && !REDUCE) {
+    pktT += dt * 0.7;
+    if (pktT > 1) { pktT = 0; if (Math.random() < 0.35) setOwner(owner === "old" ? "new" : "old"); }
+    const p1 = $("#wMsg"), p2 = owner === "old" ? wOld : wNew;
+    const L1 = p1.getTotalLength(), L2 = p2.getTotalLength(), total = L1 + 140 + L2;
+    let d = pktT * total, pt;
+    if (d < L1) pt = p1.getPointAtLength(d);
+    else if (d < L1 + 140) pt = { x: 230 + (d - L1), y: 180 };
+    else pt = p2.getPointAtLength(d - L1 - 140);
+    pkt.setAttribute("cx", pt.x); pkt.setAttribute("cy", pt.y);
+  }
+  requestAnimationFrame(diagFrame);
+}
+requestAnimationFrame(diagFrame);
+new IntersectionObserver(([e]) => { diagVisible = e.isIntersecting; }).observe($("#diagram"));
+$$(".api").forEach((a) => {
+  const keys = a.dataset.hl.split(" ");
+  const els = () => keys.flatMap((k) => $$(`#diagram [data-k="${k}"]`)).concat(keys.includes("old") ? [bOld] : [], keys.includes("new") ? [bNew] : []);
+  a.addEventListener("pointerenter", () => els().forEach((el) => el.classList.add("hl")));
+  a.addEventListener("pointerleave", () => els().forEach((el) => el.classList.remove("hl")));
+});
+
+/* ================================================================ terminal */
+const TERM = [
+  ["c1", "# on the host"], ["", "make qnx ARCH=aarch64le"], ["", "scripts/build-image.sh && scripts/run-qemu-mac.sh --headless &"], ["", "scripts/vm.sh deploy"], ["", ""],
+  ["c1", "# on QNX"], ["", "sh ./demo.sh 10.0.2.2"], ["c2", "baton push /dev/motor0 ./motor-2.0.0"],
+  ["c1", "  shadow clean: 608 ops replayed, 0 diverged; handing over"], ["c1", "  cutover: 2.0.0 owns /dev/motor0; 1 connection(s) moved"], ["c3", "  result: committed"],
+  ["", "sh ./chaos.sh"], ["c3", "  17 of 17 cells pass"],
+];
+const termpre = $("#termpre");
+function esc(s) { return s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+async function typeTerm() {
+  if (REDUCE) { termpre.innerHTML = TERM.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("\n"); return; }
+  let html = "";
+  for (const [c, t] of TERM) {
+    const isCmd = !c || c === "c2";
+    if (isCmd && t) {
+      for (let i = 1; i <= t.length; i++) { termpre.innerHTML = html + `<span class="${c}">${esc(t.slice(0, i))}</span><span class="caret"></span>`; await sleep(16); }
+      await sleep(160);
+    } else await sleep(t ? 90 : 40);
+    html += `<span class="${c}">${esc(t)}</span>\n`;
+    termpre.innerHTML = html + '<span class="caret"></span>';
+  }
+}
+new IntersectionObserver(([e], o) => { if (e.isIntersecting) { typeTerm(); o.disconnect(); } }, { threshold: 0.4 }).observe($("#term"));
+$("#copy").addEventListener("click", async () => {
+  const cmds = TERM.filter(([c, t]) => (!c || c === "c2" || (c === "c1" && t.startsWith("#"))) && t).map(([, t]) => t).join("\n");
+  try { await navigator.clipboard.writeText(cmds); $("#copy").textContent = "copied"; } catch { $("#copy").textContent = "select to copy"; }
+  setTimeout(() => ($("#copy").textContent = "copy"), 1400);
+});
+
+/* ================================================================ scroll choreography */
+if (HAS_GSAP) {
   const mm = gsap.matchMedia();
   mm.add("(prefers-reduced-motion: no-preference)", () => {
-    gsap.from("[data-hero]", { y: 18, opacity: 0, duration: .7, ease: "power3.out", stagger: .08 });
-    gsap.utils.toArray(".sec-head").forEach((el) => gsap.from(el.children, { y: 20, opacity: 0, duration: .6, ease: "power3.out", stagger: .08, scrollTrigger: { trigger: el, start: "top 80%" } }));
-    gsap.utils.toArray("[data-group]").forEach((el) => gsap.from(el.children, { y: 16, opacity: 0, duration: .5, ease: "power2.out", stagger: .04, scrollTrigger: { trigger: el, start: "top 82%" } }));
-    gsap.from("[data-reveal]", { y: 20, opacity: 0, duration: .6, ease: "power3.out", scrollTrigger: { trigger: "[data-reveal]", start: "top 82%" } });
-    gsap.utils.toArray(".track i").forEach((el) => gsap.from(el, { scaleX: 0, transformOrigin: "left center", duration: .8, ease: "power2.out", scrollTrigger: { trigger: "#problem", start: "top 60%" } }));
-    // pin the protocol beat on wide screens; scroll drives the stage
-    const wide = matchMedia("(min-width: 1001px)").matches;
-    if (wide) {
-      ScrollTrigger.create({ trigger: "#protoPin", start: "top top", end: "+=1600", pin: true, scrub: true,
+    // hero entrance
+    const tl = gsap.timeline({ defaults: { ease: "power4.out" } });
+    tl.from("#h1 .line-mask > span", { yPercent: 110, duration: 1, stagger: .1 })
+      .from("[data-hero]", { y: 22, opacity: 0, duration: .8, stagger: .08 }, "-=.7");
+
+    gsap.utils.toArray(".sec-head").forEach((el) => gsap.from(el.children, { y: 28, opacity: 0, duration: .8, ease: "power3.out", stagger: .1, scrollTrigger: { trigger: el, start: "top 82%" } }));
+
+    // problem: a playhead scrubs across the three service lines
+    const lines = $("#lines"), tracks = $$("#lines .track");
+    const heads = tracks.map((t) => { const p = document.createElement("i"); p.className = "playhead"; t.appendChild(p); return p; });
+    gsap.from("#lines .svc", { scaleX: 0, duration: .9, ease: "power3.out", stagger: .05, scrollTrigger: { trigger: lines, start: "top 78%" } });
+    const lost = $$("#lines [data-lost]");
+    ScrollTrigger.create({
+      trigger: lines, start: "top 70%", end: "bottom 35%", scrub: .6,
+      onUpdate: (st) => {
+        const p = st.progress;
+        heads.forEach((h) => { h.style.left = (p * 100) + "%"; h.dataset.t = (p * 10).toFixed(1) + " s"; });
+        $$("#lines .gap").forEach((gp) => gp.classList.toggle("hit", p >= +gp.dataset.a));
+        lost.forEach((el) => {
+          const gp = el.closest(".line").querySelector(".gap"), a = +gp.dataset.a, b = +gp.dataset.b;
+          const frac = Math.max(0, Math.min(1, (p - a) / (b - a)));
+          el.textContent = (frac * +el.dataset.ms / 1000).toFixed(1) + " s lost";
+        });
+      },
+    });
+
+    // protocol: pin on wide screens, scroll drives the stage
+    if (matchMedia("(min-width: 1001px)").matches) {
+      protoST = ScrollTrigger.create({ trigger: "#protoPin", start: "top top", end: "+=1800", pin: true, scrub: true,
         onUpdate: (st) => setStage(Math.min(3, Math.floor(st.progress * 4))) });
     } else {
       stepEls.forEach((s) => ScrollTrigger.create({ trigger: s, start: "top 65%", end: "bottom 35%", onToggle: (st) => st.isActive && setStage(+s.dataset.i) }));
     }
+    gsap.from(".stack svg", { opacity: 0, scale: .94, duration: 1, ease: "power3.out", scrollTrigger: { trigger: "#how", start: "top 70%" } });
+
+    // verdicts: rise in, draw sparklines, type the log line
+    gsap.from(".vcard", { y: 40, opacity: 0, duration: .9, ease: "power3.out", stagger: .09, scrollTrigger: { trigger: "#verdicts", start: "top 80%" } });
+    $$(".vcard .sp").forEach((p) => { const L = p.getTotalLength(); p.style.strokeDasharray = L; p.style.strokeDashoffset = L; });
+    ScrollTrigger.create({ trigger: "#verdicts", start: "top 70%", once: true, onEnter: () => {
+      gsap.to(".vcard .sp", { strokeDashoffset: 0, duration: 1.4, ease: "power2.inOut", stagger: .12 });
+      $$(".vcard .log").forEach((el, i) => setTimeout(() => typeInto(el, el.dataset.type), 500 + i * 220));
+    } });
+
+    gsap.from(".api", { x: 20, opacity: 0, duration: .6, ease: "power3.out", stagger: .06, scrollTrigger: { trigger: "#apis", start: "top 80%" } });
+    gsap.from("#diagram > *", { opacity: 0, duration: .6, stagger: .02, scrollTrigger: { trigger: "#diagram", start: "top 80%" } });
+    gsap.from("#term", { y: 30, opacity: 0, duration: .8, ease: "power3.out", scrollTrigger: { trigger: "#term", start: "top 85%" } });
+  });
+  mm.add("(prefers-reduced-motion: reduce)", () => {
+    $$(".vcard .log").forEach((el) => (el.textContent = el.dataset.type));
   });
 } else {
-  stepEls.forEach((s) => s.addEventListener("click", () => setStage(+s.dataset.i)));
+  $$(".vcard .log").forEach((el) => (el.textContent = el.dataset.type));
 }
 </script>
 </body>
