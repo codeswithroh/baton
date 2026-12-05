@@ -54,14 +54,9 @@ static int pending_reset;
 
 static void publish(uint32_t *seq)
 {
-    volatile uint32_t *imu = regs + IMU_BASE / 4;
-    imu[IMU_REG_SEQ / 4] = ++*seq * 2 - 1;
-    imu[IMU_REG_ANGLE / 4] = (uint32_t)(int32_t)lrint(pole.th * 1e6);
-    imu[IMU_REG_ANGVEL / 4] = (uint32_t)(int32_t)lrint(pole.thd * 1e6);
-    imu[IMU_REG_POS / 4] = (uint32_t)(int32_t)lrint(pole.x * 1e6);
-    imu[IMU_REG_VEL / 4] = (uint32_t)(int32_t)lrint(pole.xd * 1e6);
-    imu[IMU_REG_SEQ / 4] = *seq * 2;
-    imu[IMU_REG_STATUS / 4] = 1;
+    imu_publish(regs + IMU_BASE / 4, ++*seq, (int32_t)lrint(pole.th * 1e6),
+                (int32_t)lrint(pole.thd * 1e6), (int32_t)lrint(pole.x * 1e6),
+                (int32_t)lrint(pole.xd * 1e6));
 }
 
 static void *commands(void *arg)

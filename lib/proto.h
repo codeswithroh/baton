@@ -41,11 +41,14 @@ enum bm_type {
     BM_NOTE,                /* cli -> batond: put a line in the audit log */
     /* batond -> driver, chaos tests only (batond -F) */
     BM_FAULT,               /* bm_simple_t, name = fault spec ("" disarms) */
+    /* cli -> batond */
+    BM_AUDIT,               /* bm_hdr_t; reply bm_audit_reply_t */
+    /* driver -> batond */
+    BM_VIOLATION,           /* bm_violation_t; reply bm_status_reply_t */
     BM_LAST
 };
 
-/* pulses */
-#define BP_VIOLATION  (_PULSE_CODE_MINAVAIL + 1)   /* value: handler time in us */
+/* pulses (batond to itself) */
 #define BP_CHILD      (_PULSE_CODE_MINAVAIL + 2)   /* value: pid that exited */
 #define BP_TICK       (_PULSE_CODE_MINAVAIL + 3)   /* batond's 10 ms timer */
 
@@ -102,6 +105,15 @@ typedef struct bm_hold {
 } bm_hold_t;
 
 enum { CUTOVER_PROMOTED = 1u << 0 };
+
+/* A budget miss in the watch window. A message from a reporter thread, not
+ * a pulse: a driver that dropped root may not send pulses to batond (root),
+ * and the client's op must never wait for batond. */
+typedef struct bm_violation {
+    bm_hdr_t hdr;
+    uint32_t us;                /* the slowest op since the last report */
+    uint32_t count;             /* misses since the last report */
+} bm_violation_t;
 
 typedef struct bm_cutover {
     bm_hdr_t  hdr;
@@ -217,12 +229,21 @@ typedef struct bm_wait_reply {
     bm_event_t ev[8];
 } bm_wait_reply_t;
 
+typedef struct bm_audit_reply {
+    int32_t  status;
+    uint32_t seq;               /* last record written */
+    uint8_t  head[32];          /* its hash */
+    char     path[BATON_MAX_PATH];
+    char     opened[160];       /* what batond found in the log at start */
+} bm_audit_reply_t;
+
 typedef struct bm_list_entry {
     char     path[BATON_MAX_PATH];
     char     driver[32];
     char     version[32];
     int32_t  pid;
     uint32_t role;              /* LIST_* */
+    int32_t  uid;               /* the driver's effective uid */
 } bm_list_entry_t;
 
 enum { LIST_OWNER = 1, LIST_STANDBY, LIST_INCOMING, LIST_RELAY };

@@ -9,6 +9,14 @@
 #   soak N  N upgrades in a row, alternating 1.0.0 and 2.0.0     all committed,
 #           then hold-time statistics and what the client saw
 #
+# Trust (policy in /etc/baton/policy.conf, keys in /etc/baton/trusted):
+#   unsigned  a build with no signature                          refused, never started
+#   tampered  a signed build with one byte added afterwards      refused, never started
+#   noshadow  skip shadow on /dev/imu0, which the policy forbids refused
+#   intruder  qnxuser (not in group baton) pushes                refused
+#   audit     verify the audit chain; then show that an edited
+#             copy and a shortened copy are both caught
+#
 # SPDX-License-Identifier: Apache-2.0
 
 D=$(cd "$(dirname "$0")" && pwd)
@@ -65,8 +73,41 @@ soak)
     rm -f "$log" "$log.one"
     [ "$ok" = "$n" ]
     ;;
+unsigned)
+    t=/tmp/baton-unsigned; rm -rf $t; mkdir -p $t
+    cp "$D/motor-2.0.0" $t/motor-2.0.0            # the binary without its .sig
+    "$B" push $P $t/motor-2.0.0
+    ;;
+tampered)
+    t=/tmp/baton-tampered; rm -rf $t; mkdir -p $t
+    cp "$D/motor-2.0.0" "$D/motor-2.0.0.sig" $t/
+    printf 'x' >>$t/motor-2.0.0                      # one byte after signing
+    "$B" push $P $t/motor-2.0.0
+    ;;
+noshadow)
+    "$B" push /dev/imu0 "$D/imu" --no-shadow
+    ;;
+intruder)
+    echo "as qnxuser (uid $(id -u qnxuser), not in group baton):"
+    on -u qnxuser "$B" push $P "$D/motor-2.0.0"
+    ;;
+audit)
+    "$B" audit verify || exit $?
+    log=/var/baton/audit.log; t=/tmp/baton-audit; rm -rf $t; mkdir -p $t
+    n=$(wc -l <$log | tr -d ' ')
+    m=$((n / 2))
+    echo
+    echo "an edited copy: line $m, one word changed"
+    sed "${m}s/ [a-z]/ X/" $log >$t/edited.log
+    "$B" audit verify $t/edited.log
+    echo
+    echo "a shortened copy: the last 3 records removed"
+    head -n $((n - 3)) $log >$t/short.log
+    "$B" audit verify $t/short.log
+    [ $? = 2 ]
+    ;;
 *)
-    echo "usage: $0 good | bad | slow | crash | soak [N]"
+    echo "usage: $0 good | bad | slow | crash | soak [N] | unsigned | tampered | noshadow | intruder | audit"
     exit 1
     ;;
 esac

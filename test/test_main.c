@@ -19,12 +19,13 @@ extern const baton_driver_t imu_driver;
 extern const baton_driver_t motor_driver_v1, motor_driver_v2, motor_driver_v3,
                             motor_driver_v4;
 
-static int failures, checks;
+int test_failures, test_checks;
+void test_trust(void);
 
 #define CHECK(cond, ...) do {                                         \
-    checks++;                                                         \
+    test_checks++;                                                         \
     if (!(cond)) {                                                    \
-        failures++;                                                   \
+        test_failures++;                                                   \
         printf("  FAIL %s:%d: ", __FILE__, __LINE__);                 \
         printf(__VA_ARGS__);                                          \
         printf("\n");                                                 \
@@ -52,13 +53,9 @@ typedef struct rig {
 static void plant_publish(rig_t *r)
 {
     uint32_t *imu = &regfile[IMU_BASE / 4];
-    imu[IMU_REG_SEQ / 4] = ++r->imu_seq * 2 - 1;     /* odd: updating */
-    imu[IMU_REG_ANGLE / 4] = (uint32_t)(int32_t)lrint(r->pole.th * 1e6);
-    imu[IMU_REG_ANGVEL / 4] = (uint32_t)(int32_t)lrint(r->pole.thd * 1e6);
-    imu[IMU_REG_POS / 4] = (uint32_t)(int32_t)lrint(r->pole.x * 1e6);
-    imu[IMU_REG_VEL / 4] = (uint32_t)(int32_t)lrint(r->pole.xd * 1e6);
-    imu[IMU_REG_SEQ / 4] = r->imu_seq * 2;           /* even: stable */
-    imu[IMU_REG_STATUS / 4] = 1;
+    imu_publish(imu, ++r->imu_seq, (int32_t)lrint(r->pole.th * 1e6),
+                (int32_t)lrint(r->pole.thd * 1e6), (int32_t)lrint(r->pole.x * 1e6),
+                (int32_t)lrint(r->pole.xd * 1e6));
 }
 
 static double plant_force(void)
@@ -333,10 +330,10 @@ static void test_imu_shadow(void)
     baton_shadow_init(&sh, &imu_driver);
     CHECK(baton_shadow_load(&sh, snap, w.len) == 0, "load");
 
-    imu[IMU_REG_STATUS / 4] = 1;
     for (uint32_t i = 0; i < 200; i++) {
-        imu[IMU_REG_SEQ / 4] = (i % 7 == 3) ? 2 * i + 1 : 2 * i;   /* some torn */
-        imu[IMU_REG_ANGLE / 4] = i * 10;
+        imu_publish(imu, i + 1, (int32_t)(i * 10), 0, 0, 0);
+        if (i % 7 == 3)     /* the device is in the middle of the next sample */
+            imu[(IMU_SLOT(i + 2) + IMU_S_SEQ) / 4] = 2 * (i + 2) - 1;
         imu_sample_t smp;
         baton_rec_t rec;
         baton_run_read(&imu_driver, st, oc, &dev, 3, &smp, sizeof smp, &rec);
@@ -346,6 +343,40 @@ static void test_imu_shadow(void)
     CHECK(sh.replayed == 200 && sh.diverged == 0, "replayed %llu diverged %llu: %s",
           (unsigned long long)sh.replayed, (unsigned long long)sh.diverged, sh.first_div);
     baton_shadow_free(&sh);
+    free(st); free(oc);
+}
+
+/* Day 2 regression: a device stalled in the middle of an update (on the
+ * emulated VM the writer's vCPU can stop for milliseconds) must not make a
+ * read fail; the reader takes the last complete sample. */
+static void test_imu_stalled_writer(void)
+{
+    printf("imu read while the device is stalled mid-update\n");
+    uint32_t *imu = &regfile[IMU_BASE / 4];
+    memset(regfile, 0, sizeof regfile);
+    baton_dev_t dev;
+    baton_dev_init_live(&dev, imu, IMU_REG_SPAN);
+    void *st = calloc(1, imu_driver.state_size), *oc = calloc(1, imu_driver.ocb_size);
+    imu_driver.open(st, oc, &dev);
+
+    imu_publish(imu, 41, 1234, 5, -6, 7);
+    /* sample 42 half written into the other slot, then the writer stops */
+    volatile uint32_t *next = imu + IMU_SLOT(42) / 4;
+    next[IMU_S_SEQ / 4] = 2 * 42 - 1;
+    next[IMU_S_ANGLE / 4] = 999999;
+    imu_sample_t smp;
+    memset(&smp, 0, sizeof smp);
+    ssize_t n = imu_driver.read(st, oc, &dev, &smp, sizeof smp);
+    CHECK(n == (ssize_t)sizeof smp, "read failed while the writer was stalled: %zd", n);
+    CHECK(smp.seq == 41 && smp.angle_urad == 1234 && smp.vel_um_s == 7,
+          "got sample %u angle %d", smp.seq, smp.angle_urad);
+    CHECK(IMU_REG_SPAN <= 0x40, "imu registers overlap the motor block");
+
+    /* the writer finishes: the next read sees the new sample */
+    imu_publish(imu, 42, 4321, 0, 0, 0);
+    n = imu_driver.read(st, oc, &dev, &smp, sizeof smp);
+    CHECK(n == (ssize_t)sizeof smp && smp.seq == 42 && smp.angle_urad == 4321,
+          "after the update: n %zd seq %u angle %d", n, smp.seq, smp.angle_urad);
     free(st); free(oc);
 }
 
@@ -405,8 +436,10 @@ int main(void)
     test_bad_build_drops_pendulum();
     test_shadow();
     test_imu_shadow();
+    test_imu_stalled_writer();
     test_snapshot_abi();
     test_fault_spec();
-    printf("\n%d checks, %d failed\n", checks, failures);
-    return failures ? 1 : 0;
+    test_trust();
+    printf("\n%d checks, %d failed\n", test_checks, test_failures);
+    return test_failures ? 1 : 0;
 }

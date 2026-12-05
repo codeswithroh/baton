@@ -12,15 +12,27 @@
  * 10 ms tick arrive as pulses, so nothing here ever polls. Every decision is
  * written to slog2 (buffer set "batond") as an audit trail.
  *
- * usage: batond [-t HOST:PORT] [-F] [-v]
+ * Trust: every push is checked against the policy file (who may push, how
+ * much shadow, which budgets, whether shadow may be skipped, which user the
+ * driver must run as); a signed build's Ed25519 signature is checked before
+ * the binary is ever started, and what starts is a private copy of the very
+ * bytes that were checked. Every event is also appended to a hash-chained
+ * audit log (`baton audit verify` walks it).
+ *
+ * usage: batond [-t HOST:PORT] [-F] [-v] [-p POLICY] [-k TRUSTED_DIR] [-s STATE_DIR]
  *   -t  send events as UDP JSON lines (dashboard)
  *   -F  allow fault injection (chaos tests); never on a production system
+ *   -p  policy file (default /etc/baton/policy.conf)
+ *   -k  trusted public keys (default /etc/baton/trusted)
+ *   -s  audit log and verified builds (default /var/baton)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -35,9 +47,12 @@
 #include <sys/neutrino.h>
 #include <sys/slog2.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "../lib/proto.h"
+#include "../lib/trust.h"
+#include "../cli/offline.h"
 
 extern char **environ;
 
@@ -52,6 +67,8 @@ typedef struct entry {
     pid_t    pid;
     int      scoid;         /* its connection to us: a disconnect means it died */
     uint32_t abi;
+    int      uid;           /* effective uid, from the kernel */
+    char     user[32];
     char     path[BATON_MAX_PATH];
     char     name[BATON_MAX_NAME];
     char     driver[32];
@@ -124,7 +141,12 @@ typedef struct push {
     uint32_t    violations;
     uint32_t    worst_us;
     int         owner_lost;     /* outgoing died during shadow: promote */
+    int         policy_refused; /* stopped by batond on a policy check */
     char        out_name[BATON_MAX_NAME];
+    baton_rule_t  rule;         /* the policy that applied to this push */
+    baton_build_t build;        /* what was checked */
+    char        copy[BATON_MAX_PATH];   /* our private verified copy, if any */
+    char        run[BATON_MAX_PATH];    /* what was started: copy or binary */
 } push_t;
 
 #define MAX_PUSHES 16
@@ -167,6 +189,18 @@ static push_t *push_alloc(void)
     return oldest;
 }
 
+/* between GO (or PROMOTE) and the cutover report, or a rollback */
+static int takeback_running;
+static int handoff_running(void)
+{
+    if (takeback_running)
+        return 1;
+    for (int i = 0; i < MAX_PUSHES; i++)
+        if (pushes[i].used && pushes[i].st == P_SHADOW && pushes[i].t_go)
+            return 1;
+    return 0;
+}
+
 /* ------------------------------------------------------------- events */
 
 #define MAX_EVENTS 512
@@ -188,6 +222,205 @@ static int chaos_ok;
 static slog2_buffer_t audit;
 static int udp = -1;
 static struct sockaddr_in udp_to;
+
+/* trust */
+static const char *policy_file = BATON_POLICY_FILE;
+static const char *trusted_dir = BATON_TRUSTED_DIR;
+static const char *state_dir = BATON_STATE_DIR;
+static char     audit_path[BATON_MAX_PATH];
+static int      audit_fd = -1;
+static uint32_t audit_seq;
+static uint8_t  audit_head[32];
+static char     audit_opened[160];
+
+static uint64_t wall_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
+/* Records are sealed into the chain at once but written to disk outside
+ * handoff windows: a disk write while clients are held stretches the hold
+ * (measured on the emulated target: median 294 -> 1102 us). They wait at
+ * most one handoff (500 ms deadline). */
+static char   audit_pending[32768];
+static size_t audit_pending_len;
+static int    handoff_running(void);
+
+static void audit_flush(int force)
+{
+    if (!audit_pending_len || (!force && handoff_running()))
+        return;
+    if (audit_fd >= 0) {
+        size_t off = 0;
+        while (off < audit_pending_len) {
+            ssize_t w = write(audit_fd, audit_pending + off, audit_pending_len - off);
+            if (w < 0 && errno == EINTR)
+                continue;
+            if (w <= 0) {
+                fprintf(stderr, "[batond] audit log %s: write failed: %s\n", audit_path,
+                        strerror(errno));
+                break;
+            }
+            off += (size_t)w;
+        }
+    }
+    audit_pending_len = 0;
+}
+
+/* Append one record to the hash chain. The chain continues in memory even
+ * if the disk write fails; the next `baton audit verify` then shows the gap
+ * against the head batond reports. */
+static void audit_append(uint32_t push, const char *kind, const char *text)
+{
+    baton_audit_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.seq = audit_seq + 1;
+    r.t_ms = wall_ms();
+    r.push = push;
+    size_t i;
+    for (i = 0; kind[i] && i < sizeof r.kind - 1; i++)
+        r.kind[i] = kind[i] == ' ' ? '-' : kind[i];
+    if (!i)
+        r.kind[i++] = '-';
+    for (i = 0; text[i] && i < sizeof r.text - 1; i++)
+        r.text[i] = (text[i] == '\n' || text[i] == '\r') ? ' ' : text[i];
+    memcpy(r.prev, audit_head, 32);
+    baton_audit_seal(&r);
+    char line[BATON_AUDIT_LINE + 64];
+    int n = baton_audit_format(&r, line, sizeof line);
+    if (n > 0) {
+        if (audit_pending_len + (size_t)n > sizeof audit_pending)
+            audit_flush(1);
+        memcpy(audit_pending + audit_pending_len, line, (size_t)n);
+        audit_pending_len += (size_t)n;
+    }
+    audit_seq = r.seq;
+    memcpy(audit_head, r.hash, 32);
+}
+
+static char *read_text(const char *path, size_t *len)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size > (64 << 20)) {
+        close(fd);
+        errno = EFBIG;
+        return NULL;
+    }
+    char *b = malloc((size_t)st.st_size + 1);
+    size_t n = 0;
+    while (b && n < (size_t)st.st_size) {
+        ssize_t r = read(fd, b + n, (size_t)st.st_size - n);
+        if (r <= 0)
+            break;
+        n += (size_t)r;
+    }
+    close(fd);
+    if (b)
+        b[n] = 0;
+    *len = n;
+    return b;
+}
+
+/* Continue the existing chain if it verifies; otherwise keep the old file
+ * aside, untouched, and start a new chain whose first record says why. */
+static void audit_open(void)
+{
+    mkdir(state_dir, 0700);
+    snprintf(audit_path, sizeof audit_path, "%s/audit.log", state_dir);
+    size_t len = 0;
+    char *old = read_text(audit_path, &len);
+    if (!old || !len) {
+        snprintf(audit_opened, sizeof audit_opened, "new log");
+    } else {
+        baton_audit_check_t c;
+        if (baton_audit_verify(old, len, &c) == 0) {
+            audit_seq = c.last_seq;
+            memcpy(audit_head, c.head, 32);
+            snprintf(audit_opened, sizeof audit_opened, "continued after %u intact records", c.records);
+        } else {
+            char aside[BATON_MAX_PATH + 32];
+            snprintf(aside, sizeof aside, "%s.broken.%llu", audit_path,
+                     (unsigned long long)(wall_ms() / 1000));
+            rename(audit_path, aside);
+            snprintf(audit_opened, sizeof audit_opened,
+                     "TAMPERED: old log fails at line %u (%.60s); kept as %s", c.bad_line, c.why,
+                     strrchr(aside, '/') + 1);
+        }
+    }
+    free(old);
+    audit_fd = open(audit_path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+    if (audit_fd < 0)
+        fprintf(stderr, "[batond] audit log %s: %s\n", audit_path, strerror(errno));
+}
+
+/* The policy file; built-in strict defaults if it does not exist. 0 read,
+ * 1 no file, -1 unreadable or invalid (err says why). */
+static int policy_load(baton_policy_t *p, char *err, size_t errcap)
+{
+    baton_policy_defaults(p);
+    size_t len;
+    char *txt = read_text(policy_file, &len);
+    if (!txt) {
+        if (errno == ENOENT)
+            return 1;
+        snprintf(err, errcap, "%s: %s", policy_file, strerror(errno));
+        return -1;
+    }
+    char why[200];
+    int rc = baton_policy_parse(p, txt, why, sizeof why);
+    free(txt);
+    if (rc) {
+        snprintf(err, errcap, "%s %s", policy_file, why);
+        return -1;
+    }
+    return 0;
+}
+
+static int client_cred(int scoid, struct _cred_info *out)
+{
+    struct _client_info *ci = NULL;
+    if (ConnectClientInfoExt(scoid, &ci, _NTO_CLIENTINFO_GETGROUPS) == -1)
+        return -1;
+    *out = ci->cred;
+    ClientInfoExtFree(&ci);
+    return 0;
+}
+
+/* root, or a member of the policy's push group */
+static int may_push(const struct _cred_info *c, const char *group)
+{
+    if (c->euid == 0)
+        return 1;
+    if (!group[0])
+        return 0;
+    struct group *g = getgrnam(group);
+    if (!g)
+        return 0;
+    if (c->egid == g->gr_gid || c->rgid == g->gr_gid)
+        return 1;
+    for (uint32_t i = 0; i < c->ngroups && i < __NGROUPS_MAX; i++)
+        if (c->grouplist[i] == g->gr_gid)
+            return 1;
+    struct passwd *pw = getpwuid(c->euid);
+    for (char **m = g->gr_mem; pw && m && *m; m++)
+        if (!strcmp(*m, pw->pw_name))
+            return 1;
+    return 0;
+}
+
+static void user_name(int uid, char *out, size_t cap)
+{
+    struct passwd *pw = getpwuid((uid_t)uid);
+    if (pw)
+        strlcpy(out, pw->pw_name, cap);
+    else
+        snprintf(out, cap, "uid %d", uid);
+}
 
 static uint64_t mono_ms(void)
 {
@@ -234,32 +467,41 @@ static void emit(push_t *p, const char *kind, const char *fmt, ...)
     va_end(ap);
 
     fprintf(stderr, "[batond] push %u: %s\n", e->push_id, e->text);
+    audit_append(e->push_id, kind, e->text);
+    char hx[65];
+    baton_hex(hx, audit_head, 32);
+    /* slog2 keeps its own copy of every record's hash: cutting records off
+     * the end of the audit file shows up against it */
     if (audit)
-        slog2f(audit, 0, SLOG2_INFO, "push %u [%s] %s", e->push_id, kind, e->text);
+        slog2f(audit, 0, SLOG2_INFO, "push %u [%s] %s (audit #%u %.16s)", e->push_id, kind,
+               e->text, audit_seq, hx);
 
     char esc[2 * BM_EVENT_TEXT];
     json_escape(esc, sizeof esc, e->text);
-    char line[512];
+    char line[600];
     snprintf(line, sizeof line,
-             "{\"src\":\"batond\",\"type\":\"event\",\"t\":%u,\"push\":%u,\"kind\":\"%s\",\"text\":\"%s\"}\n",
-             e->t_ms, e->push_id, kind, esc);
+             "{\"src\":\"batond\",\"type\":\"event\",\"t\":%u,\"push\":%u,\"kind\":\"%s\",\"text\":\"%s\","
+             "\"seq\":%u,\"hash\":\"%.16s\"}\n",
+             e->t_ms, e->push_id, kind, esc, audit_seq, hx);
     udp_send(line);
     answer_waiters();
+    audit_flush(0);
 }
 
 static void send_registry(void)
 {
-    char line[1400];
+    char line[1800];
     size_t n = (size_t)snprintf(line, sizeof line, "{\"src\":\"batond\",\"type\":\"registry\",\"drivers\":[");
     int first = 1;
     static const char *roles[] = { "?", "owner", "standby", "incoming", "relay" };
-    for (int i = 0; i < MAX_ENTRIES && n < sizeof line - 200; i++) {
+    for (int i = 0; i < MAX_ENTRIES && n < sizeof line - 240; i++) {
         if (!reg[i].used)
             continue;
         n += (size_t)snprintf(line + n, sizeof line - n,
-                              "%s{\"path\":\"%s\",\"driver\":\"%s\",\"version\":\"%s\",\"pid\":%d,\"role\":\"%s\"}",
+                              "%s{\"path\":\"%s\",\"driver\":\"%s\",\"version\":\"%s\",\"pid\":%d,"
+                              "\"role\":\"%s\",\"user\":\"%s\"}",
                               first ? "" : ",", reg[i].path, reg[i].driver, reg[i].version,
-                              reg[i].pid, roles[reg[i].role <= 4 ? reg[i].role : 0]);
+                              reg[i].pid, roles[reg[i].role <= 4 ? reg[i].role : 0], reg[i].user);
         first = 0;
     }
     snprintf(line + n, sizeof line - n, "]}\n");
@@ -396,6 +638,15 @@ static void finish(push_t *p, uint32_t outcome)
     p->st = P_DONE;
     p->outcome = outcome;
     disarm(p);
+    /* the build is loaded (or gone) by now; a running build keeps its
+     * image, so the private copy can go */
+    if (p->copy[0]) {
+        unlink(p->copy);
+        char *slash = strrchr(p->copy, '/');
+        *slash = 0;
+        rmdir(p->copy);
+        p->copy[0] = 0;
+    }
     answer_waiters();
 }
 
@@ -410,6 +661,7 @@ static void rollback(push_t *p, const char *why)
         finish(p, PUSH_FAILED);
         return;
     }
+    takeback_running = 1;
     emit(p, "rollback", "rolling back to %s: %s", sb->version, why);
     uint64_t t = mono_ms();
     int rc;
@@ -433,6 +685,7 @@ static void rollback(push_t *p, const char *why)
                  (unsigned)(mono_ms() - t), r.value);
         }
     }
+    takeback_running = 0;
     if (rc) {
         emit(p, "error", "take-back failed: %s", strerror(-rc));
         finish(p, PUSH_FAILED);
@@ -481,6 +734,9 @@ static void on_hello(int rcvid, const bm_hello_t *h, int scoid)
     e->pid = h->pid;
     e->scoid = scoid;
     e->abi = h->abi;
+    struct _cred_info cred;
+    e->uid = client_cred(scoid, &cred) == 0 ? (int)cred.euid : -1;
+    user_name(e->uid, e->user, sizeof e->user);
     strlcpy(e->path, h->path, sizeof e->path);
     strlcpy(e->name, h->name, sizeof e->name);
     strlcpy(e->driver, h->driver, sizeof e->driver);
@@ -491,7 +747,14 @@ static void on_hello(int rcvid, const bm_hello_t *h, int scoid)
     if (h->flags & HELLO_TAKEOVER) {
         e->role = E_INCOMING;
         push_t *p = push_find(h->push_id);
-        if (p && p->st == P_SPAWNED) {
+        if (p && p->st == P_SPAWNED && p->rule.run_as[0] && strcmp(e->user, p->rule.run_as)) {
+            /* least privilege is part of the policy: a build that kept root
+             * (or runs as anyone else) never gets near the device */
+            p->policy_refused = 1;
+            emit(p, "refused", "refused %s: it runs as %s; policy for %s says run-as %s",
+                 h->version, e->user, p->req.path, p->rule.run_as);
+            kill(h->pid, SIGKILL);
+        } else if (p && p->st == P_SPAWNED) {
             p->st = P_SHADOW;
             p->t_shadow = mono_ms();
             strlcpy(p->in_version, h->version, sizeof p->in_version);
@@ -508,18 +771,70 @@ static void on_hello(int rcvid, const bm_hello_t *h, int scoid)
                 !strcmp(reg[i].path, h->path))
                 reg[i].used = 0;
         e->role = E_OWNER;
-        emit(NULL, "info", "%s %s registered on %s (pid %d)", h->driver, h->version, h->path, h->pid);
+        emit(NULL, "info", "%s %s registered on %s (pid %d, runs as %s)", h->driver, h->version,
+             h->path, h->pid, e->user);
+        baton_policy_t pol;
+        baton_rule_t rule;
+        char perr[200];
+        policy_load(&pol, perr, sizeof perr);
+        baton_policy_for(&pol, h->path, &rule);
+        if (rule.run_as[0] && strcmp(e->user, rule.run_as))
+            emit(NULL, "error", "%s %s on %s runs as %s; policy says run-as %s (start it with --user)",
+                 h->driver, h->version, h->path, e->user, rule.run_as);
     }
     send_registry();
 }
 
-static void on_push(int rcvid, const bm_push_t *m)
+static void send_trust(push_t *p)
+{
+    char hx[65], pol[300], bin[2 * BATON_MAX_PATH], line[1000];
+    baton_hex(hx, p->build.sha256, 32);
+    baton_policy_describe(&p->rule, pol, sizeof pol);
+    json_escape(bin, sizeof bin, p->req.binary);
+    snprintf(line, sizeof line,
+             "{\"src\":\"batond\",\"type\":\"trust\",\"push\":%u,\"path\":\"%s\",\"binary\":\"%s\","
+             "\"sha256\":\"%s\",\"size\":%llu,\"signed\":%d,\"key\":\"%s\",\"policy\":\"%s\","
+             "\"run_as\":\"%s\"}\n",
+             p->id, p->req.path, bin, hx, (unsigned long long)p->build.size, p->build.signed_ok,
+             p->build.key, pol, p->rule.run_as);
+    udp_send(line);
+}
+
+static void on_push(int rcvid, const bm_push_t *m, int scoid)
 {
     bm_push_reply_t r;
     memset(&r, 0, sizeof r);
 
+    struct _cred_info cred;
+    int have_cred = client_cred(scoid, &cred) == 0;
+    char who[40];
+    user_name(have_cred ? (int)cred.euid : -1, who, sizeof who);
+    baton_policy_t pol;
+    baton_rule_t rule;
+    char perr[240];
+    int pl = policy_load(&pol, perr, sizeof perr);
+    baton_policy_for(&pol, m->path, &rule);
+    baton_push_ask_t ask = {
+        .no_shadow = !!(m->flags & PUSH_NO_SHADOW),
+        .relax_output = !!(m->flags & PUSH_RELAX_OUTPUT),
+        .shadow_ops = m->shadow_min, .watch_ms = m->watch_ms, .budget_us = m->budget_us,
+    };
+    baton_build_t build;
+    memset(&build, 0, sizeof build);
+    char copy[BATON_MAX_PATH] = "", run[BATON_MAX_PATH] = "";
+    const char *base = strrchr(m->binary, '/') ? strrchr(m->binary, '/') + 1 : m->binary;
+
     entry_t *owner = reg_find_role(m->path, E_OWNER);
-    if (!owner) {
+    if (pl < 0) {
+        r.status = -EPERM;
+        snprintf(r.error, sizeof r.error, "%s; every push is refused until it is fixed", perr);
+    } else if (!have_cred || !may_push(&cred, rule.push_group)) {
+        r.status = -EPERM;
+        snprintf(r.error, sizeof r.error, "%s may not push to %s (policy push-group %s)", who,
+                 m->path, rule.push_group[0] ? rule.push_group : "none: root only");
+    } else if (baton_policy_check(&rule, &ask, r.error, sizeof r.error)) {
+        r.status = -EPERM;
+    } else if (!owner) {
         r.status = -ENOENT;
         snprintf(r.error, sizeof r.error, "no baton driver owns %s", m->path);
     } else if (push_active_on(m->path)) {
@@ -534,6 +849,38 @@ static void on_push(int rcvid, const bm_push_t *m)
     } else if (m->fault[0] && strncmp(m->fault, "in.", 3) && strncmp(m->fault, "out.", 4)) {
         r.status = -EINVAL;
         snprintf(r.error, sizeof r.error, "bad fault spec %s", m->fault);
+    } else if (baton_path_trusted(m->binary, run, sizeof run, NULL, 0)) {
+        /* only root can change it: check it and start it where it is (its
+         * code pages are then shared with any build already running from
+         * the same file) */
+        int rc = baton_build_check(run, rule.require_signature, trusted_dir, NULL, &build,
+                                   r.error, sizeof r.error);
+        if (rc)
+            r.status = rc;
+    } else {
+        /* someone else could swap it after the check: start a private copy
+         * of exactly the bytes that were checked */
+        char dir[BATON_MAX_PATH];
+        int rc = -ENAMETOOLONG;
+        if (snprintf(dir, sizeof dir, "%s/builds", state_dir) < (int)sizeof dir &&
+            snprintf(copy, sizeof copy, "%s/%u/%s", dir, next_push, base) < (int)sizeof copy) {
+            /* builds/<push>/<name>: the process keeps its usual name */
+            mkdir(dir, 0700);
+            char *slash = strrchr(copy, '/');
+            *slash = 0;
+            mkdir(copy, 0700);
+            *slash = '/';
+            rc = baton_build_check(m->binary, rule.require_signature, trusted_dir, copy, &build,
+                                   r.error, sizeof r.error);
+        } else {
+            snprintf(r.error, sizeof r.error, "state directory path too long");
+        }
+        if (rc) {
+            r.status = rc;
+            copy[0] = 0;
+        } else {
+            strlcpy(run, copy, sizeof run);
+        }
     }
     push_t *p = r.status ? NULL : push_alloc();
     if (!r.status && !p) {
@@ -541,7 +888,14 @@ static void on_push(int rcvid, const bm_push_t *m)
         snprintf(r.error, sizeof r.error, "too many pushes");
     }
     if (r.status) {
+        if (copy[0]) {
+            unlink(copy);
+            *strrchr(copy, '/') = 0;
+            rmdir(copy);
+        }
         MsgReply(rcvid, EOK, &r, sizeof r);
+        /* refusals are audited too, with who asked */
+        emit(NULL, "refused", "push of %.40s to %s by %s refused: %s", base, m->path, who, r.error);
         return;
     }
 
@@ -549,9 +903,14 @@ static void on_push(int rcvid, const bm_push_t *m)
     p->used = 1;
     p->id = next_push++;
     p->req = *m;
-    if (!p->req.shadow_min) p->req.shadow_min = 2000;
+    p->rule = rule;
+    p->build = build;
+    strlcpy(p->copy, copy, sizeof p->copy);
+    strlcpy(p->run, run, sizeof p->run);
+    p->req.shadow_min = ask.shadow_ops;
+    p->req.watch_ms = ask.watch_ms;
+    p->req.budget_us = ask.budget_us;
     if (!p->req.shadow_ms) p->req.shadow_ms = 15000;
-    if (!p->req.watch_ms) p->req.watch_ms = 5000;
     if (!p->req.max_violations) p->req.max_violations = 1;
     p->outgoing = owner->pid;
     strlcpy(p->out_name, owner->name, sizeof p->out_name);
@@ -566,7 +925,7 @@ static void on_push(int rcvid, const bm_push_t *m)
     strlcpy(args, owner->devargs, sizeof args);
     char *argv[48];
     int argc = 0;
-    argv[argc++] = p->req.binary;
+    argv[argc++] = p->run;
     for (char *save = NULL, *t = strtok_r(args, " ", &save); t && argc < 38; t = strtok_r(NULL, " ", &save))
         argv[argc++] = t;
     char idbuf[16];
@@ -595,18 +954,33 @@ static void on_push(int rcvid, const bm_push_t *m)
     envp[envc] = NULL;
 
     pid_t pid;
-    int err = posix_spawn(&pid, p->req.binary, NULL, NULL, argv, envp);
+    int err = posix_spawn(&pid, p->run, NULL, NULL, argv, envp);
     if (err) {
         r.status = -err;
         snprintf(r.error, sizeof r.error, "spawn %s: %s", p->req.binary, strerror(err));
+        if (p->copy[0]) {
+            unlink(p->copy);
+            *strrchr(p->copy, '/') = 0;
+            rmdir(p->copy);
+        }
         p->used = 0;
         MsgReply(rcvid, EOK, &r, sizeof r);
+        emit(NULL, "error", "push of %.40s to %s: %s", base, m->path, r.error);
         return;
     }
     p->incoming = pid;
     p->st = P_SPAWNED;
     r.push_id = p->id;
     MsgReply(rcvid, EOK, &r, sizeof r);
+    char hx[65];
+    baton_hex(hx, p->build.sha256, 32);
+    if (p->build.signed_ok)
+        emit(p, "trust", "%s by %s: signature good (key %s, sha256 %.16s)%s", base, who,
+             p->build.key, hx, p->copy[0] ? "; started from a private copy" : "");
+    else
+        emit(p, "trust", "%s by %s: not signed; policy for %s allows that (sha256 %.16s)", base,
+             who, p->req.path, hx);
+    send_trust(p);
     emit(p, "spawn", "push %s -> %s: started %s (pid %d)", p->out_version, p->req.path,
          p->req.binary, pid);
     if (p->req.fault[0])
@@ -700,17 +1074,17 @@ static void on_cutover(int rcvid, const bm_cutover_t *m, pid_t sender)
     send_registry();
 }
 
-static void on_violation(int scoid, int us)
+static void on_violation(int rcvid, const bm_violation_t *m, pid_t pid)
 {
-    /* a pulse carries only the sender's server connection id */
-    struct _client_info *ci = NULL;
-    if (ConnectClientInfoExt(scoid, &ci, 0) == -1)
-        return;
-    pid_t pid = ci->pid;
-    ClientInfoExtFree(&ci);
+    bm_status_reply_t r = { 0, 0 };
+    MsgReply(rcvid, EOK, &r, sizeof r);
+    int us = (int)m->us;
     push_t *p = push_by_incoming(pid);
-    if (!p || p->st != P_WATCH)
+    if (!p || p->st != P_WATCH) {
+        if (verbose)
+            fprintf(stderr, "[batond] budget miss (%d us) from pid %d: no push watching it\n", us, pid);
         return;
+    }
     p->violations++;
     if ((uint32_t)us > p->worst_us)
         p->worst_us = (uint32_t)us;
@@ -739,7 +1113,7 @@ static void try_resume(push_t *p)
         finish(p, PUSH_ROLLED_BACK);
     } else if (rc == -EAGAIN) {
         emit(p, "refused", "%s kept serving %s", p->out_version, p->req.path);
-        finish(p, PUSH_FAILED);
+        finish(p, p->policy_refused ? PUSH_REFUSED : PUSH_FAILED);
     } else if ((rc == -EBUSY || rc == -ETIMEDOUT) && mono_ms() - p->t_recover < 5000) {
         return;     /* stuck in the handoff: ask again on the next tick */
     } else {
@@ -826,8 +1200,17 @@ static void on_child(pid_t pid)
     send_registry();
 }
 
-static void on_note(int rcvid, const bm_note_t *m)
+static void on_note(int rcvid, const bm_note_t *m, int scoid)
 {
+    /* only those who may push may write to the audit log */
+    struct _cred_info cred;
+    baton_policy_t pol;
+    char perr[200];
+    policy_load(&pol, perr, sizeof perr);
+    if (client_cred(scoid, &cred) || !may_push(&cred, pol.rule[0].push_group)) {
+        MsgError(rcvid, EPERM);
+        return;
+    }
     MsgReply(rcvid, EOK, NULL, 0);
     char kind[16], text[200];
     strlcpy(kind, m->kind, sizeof kind);
@@ -863,6 +1246,7 @@ static void on_tick(void)
             try_resume(p);
         }
     }
+    audit_flush(0);
     static uint64_t last_reg;
     if (now - last_reg >= 1000) {
         last_reg = now;
@@ -898,7 +1282,19 @@ static void on_list(int rcvid)
         strlcpy(e->version, reg[i].version, sizeof e->version);
         e->pid = reg[i].pid;
         e->role = (uint32_t)reg[i].role;
+        e->uid = reg[i].uid;
     }
+    MsgReply(rcvid, EOK, &r, sizeof r);
+}
+
+static void on_audit(int rcvid)
+{
+    bm_audit_reply_t r;
+    memset(&r, 0, sizeof r);
+    r.seq = audit_seq;
+    memcpy(r.head, audit_head, 32);
+    strlcpy(r.path, audit_path, sizeof r.path);
+    strlcpy(r.opened, audit_opened, sizeof r.opened);
     MsgReply(rcvid, EOK, &r, sizeof r);
 }
 
@@ -936,15 +1332,21 @@ static void setup_slog2(void)
 int main(int argc, char **argv)
 {
     int opt;
-    while ((opt = getopt(argc, argv, "t:Fv")) != -1) {
+    while ((opt = getopt(argc, argv, "t:Fvp:k:s:")) != -1) {
         if (opt == 't')
             setup_udp(optarg);
         else if (opt == 'F')
             chaos_ok = 1;
         else if (opt == 'v')
             verbose = 1;
+        else if (opt == 'p')
+            policy_file = optarg;
+        else if (opt == 'k')
+            trusted_dir = optarg;
+        else if (opt == 's')
+            state_dir = optarg;
         else {
-            fprintf(stderr, "usage: batond [-t HOST:PORT] [-F] [-v]\n");
+            fprintf(stderr, "usage: batond [-t HOST:PORT] [-F] [-v] [-p POLICY] [-k TRUSTED_DIR] [-s STATE_DIR]\n");
             return 1;
         }
     }
@@ -969,8 +1371,36 @@ int main(int argc, char **argv)
     struct itimerspec its = { { 0, 10000000 }, { 0, 10000000 } };
     timer_settime(tid, 0, &its, NULL);
 
+    audit_open();
     emit(NULL, "info", "batond ready on /dev/name/local/%s%s", BATOND_NAME,
          chaos_ok ? " (fault injection allowed)" : "");
+    emit(NULL, audit_opened[0] == 'T' ? "error" : "audit", "audit log %s: %s", audit_path, audit_opened);
+    {
+        baton_policy_t pol;
+        baton_rule_t def;
+        char perr[240], d[300];
+        int pl = policy_load(&pol, perr, sizeof perr);
+        baton_policy_for(&pol, NULL, &def);
+        baton_policy_describe(&def, d, sizeof d);
+        (void)d;
+        if (pl < 0)
+            emit(NULL, "error", "%s; every push will be refused until it is fixed", perr);
+        else {
+            emit(NULL, "policy", "%s: signature %s, push group %s, run as %s",
+                 pl ? "no policy file, built-in defaults" : policy_file,
+                 def.require_signature ? "required" : "not required",
+                 def.push_group[0] ? def.push_group : "(root only)", def.run_as[0] ? def.run_as : "any user");
+            emit(NULL, "policy", "limits: shadow >= %u ops, watch >= %u ms, budget <= %u us, skip shadow %s",
+                 def.min_shadow_ops, def.min_watch_ms, def.max_budget_us,
+                 def.allow_no_shadow ? "allowed" : "forbidden");
+        }
+        for (int i = 1; pl >= 0 && i < pol.n; i++) {
+            baton_rule_t r;
+            baton_policy_for(&pol, pol.rule[i].path, &r);
+            emit(NULL, "policy", "%s: shadow %s, run as %s", r.path,
+                 r.allow_no_shadow ? "may be skipped" : "required", r.run_as[0] ? r.run_as : "any user");
+        }
+    }
 
     union {
         struct _pulse      pulse;
@@ -981,6 +1411,7 @@ int main(int argc, char **argv)
         bm_push_t          push;
         bm_wait_t          wait;
         bm_note_t          note;
+        bm_violation_t     violation;
         uint8_t            raw[1024];
     } msg;
 
@@ -999,9 +1430,6 @@ int main(int argc, char **argv)
                 break;
             }
             case _PULSE_CODE_UNBLOCK:
-                break;
-            case BP_VIOLATION:
-                on_violation(msg.pulse.scoid, msg.pulse.value.sival_int);
                 break;
             case BP_CHILD:
                 on_child((pid_t)msg.pulse.value.sival_int);
@@ -1022,10 +1450,12 @@ int main(int argc, char **argv)
         }
         switch (msg.hdr.type) {
         case BM_HELLO:         on_hello(rcvid, &msg.hello, info.scoid); break;
-        case BM_NOTE:          on_note(rcvid, &msg.note); break;
+        case BM_NOTE:          on_note(rcvid, &msg.note, info.scoid); break;
         case BM_SHADOW_REPORT: on_report(rcvid, &msg.report, info.pid); break;
         case BM_CUTOVER:       on_cutover(rcvid, &msg.cutover, info.pid); break;
-        case BM_PUSH:          on_push(rcvid, &msg.push); break;
+        case BM_PUSH:          on_push(rcvid, &msg.push, info.scoid); break;
+        case BM_AUDIT:         on_audit(rcvid); break;
+        case BM_VIOLATION:     on_violation(rcvid, &msg.violation, info.pid); break;
         case BM_WAIT:          on_wait(rcvid, &msg.wait); break;
         case BM_LIST:          on_list(rcvid); break;
         default:               MsgError(rcvid, ENOSYS); break;

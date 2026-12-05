@@ -44,7 +44,12 @@ message, ring unmap inside the hold), not only by moving work out of it.
 4. **Shorter hold.** Measure where the clients-held time goes (export, state
    send, detach, adopt) and cut it. Show the breakdown in `baton push` output.
 
-## Day 2 (Dec 5): Enterprise trust — TODO
+## Day 2 (Dec 5): Enterprise trust — DONE
+
+Done; see docs/DAILY-LOG.md. Cut: the secpol policy for the image (the VM
+image is built with `--secpol=no`; switching it on needs a policy for every
+system process and an image rebuild, too risky to verify in a day). Drivers
+drop root with `procmgr_ability()` instead, which is what secpol builds on.
 
 0. **Investigate first:** during the UI check on Dec 4 the balance loop's I/O
    error count went from 12 to 13 while running good, bad and slow once each

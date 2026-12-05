@@ -23,6 +23,15 @@ ssh)
 deploy)
     arch=${1:-aarch64le}
     b="$REPO/build/$arch"
+    # sign every driver build with the demo release key (made once, kept in
+    # build/keys, never committed); the target trusts only its public half
+    hb="$REPO/build/host/baton"
+    [ -x "$hb" ] || make -C "$REPO" host-tools >/dev/null
+    mkdir -p "$REPO/build/keys"
+    [ -f "$REPO/build/keys/baton-release.key" ] ||
+        "$hb" keygen "$REPO/build/keys" baton-release
+    "$hb" sign "$REPO/build/keys/baton-release.key" "$b/motor-1.0.0" "$b/motor-2.0.0" \
+        "$b/motor-2.0.1-bad" "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/imu" >/dev/null
     # shellcheck disable=SC2086
     ssh $OPTS -p "$PORT" root@127.0.0.1 "mkdir -p /data/baton; \
         slay -f -Q balance batond plant imu motor-1.0.0 motor-2.0.0 motor-2.0.1-bad \
@@ -31,8 +40,12 @@ deploy)
     scp $OPTS -P "$PORT" "$b/motor-1.0.0" "$b/motor-2.0.0" "$b/motor-2.0.1-bad" \
         "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/imu" "$b/batond" "$b/baton" \
         "$b/plant" "$b/balance" "$REPO/target/demo.sh" "$REPO/target/scenario.sh" "$REPO/target/chaos.sh" \
+        "$b"/*.sig "$REPO/target/setup.sh" "$REPO/target/policy.conf" \
+        "$REPO/build/keys/baton-release.pub" \
         root@127.0.0.1:/data/baton/
-    echo "deployed to /data/baton"
+    # shellcheck disable=SC2086
+    ssh $OPTS -p "$PORT" root@127.0.0.1 "sh /data/baton/setup.sh"
+    echo "deployed to /data/baton (builds signed with baton-release)"
     ;;
 *)
     echo "usage: $0 ssh [command...] | deploy [ARCH]"

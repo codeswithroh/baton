@@ -48,7 +48,7 @@ All C on QNX SDP 8.0. Where to look:
   `MsgSend`/`MsgSendv`/`MsgRead` with `name_attach`/`message_attach` on the
   resource manager's own dispatch (`on_quiesce`, `on_state`, `pull_from`), connection
   adoption and relaying (`adopt_locked`, `relay_*`), budget checks with
-  `ClockCycles` and `MsgSendPulse` (`watch_check`), `mmap_device_memory`.
+  `ClockCycles` budget checks reported by a separate thread (`watch_check`), `mmap_device_memory`.
 - `batond/batond.c`: the orchestrator. One `MsgReceive` loop, deferred
   replies, timer and child-exit pulses, `posix_spawn`, and a slog2 audit log.
 - `lib/core.c`: portable record/replay engine and TLV state format, with host

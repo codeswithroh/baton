@@ -136,6 +136,18 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
 .cell .sub { font: 11px var(--mono); color: var(--faint); }
 .chart canvas { width: 100%; height: 132px; display: block; }
 
+/* ---------- trust */
+.trust { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.tc { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--bg); min-width: 0; }
+.tc .big { font: 500 15px/1.3 var(--mono); margin: 6px 0 4px; overflow-wrap: anywhere; }
+.tc .big.ok { color: var(--ok); } .tc .big.bad { color: var(--bad); }
+.tc .sub { font: 11px/1.5 var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+.tc .sub b { color: var(--dim); font-weight: 500; }
+.refusals { margin-top: 12px; display: grid; gap: 6px; }
+.refusals div { font: 12px/1.45 var(--mono); color: #d4d4d8; border-left: 2px solid var(--bad); padding: 2px 0 2px 12px; overflow-wrap: anywhere; }
+.refusals div span { color: var(--faint); margin-right: 8px; }
+.build .usr { color: var(--faint); }
+
 /* ---------- chaos */
 .msum { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
 .msum b { font: 500 28px var(--mono); }
@@ -160,12 +172,14 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
 .k.shadow, .k.cutover, .k.budget, .k.hold, .k.chaos { color: var(--signal); }
 .k.commit, .k.promote { color: var(--ok); }
 .k.refused, .k.rollback, .k.error { color: var(--bad); }
+.k.trust, .k.policy, .k.audit { color: var(--text); }
+.log .k.hold { display: block; margin: 0; }
 .log .empty { display: block; padding: 14px 20px; border: 0; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (max-width: 640px) {
   .readouts { grid-template-columns: 1fr 1fr; } .actions { flex-direction: row; grid-column: 1 / -1; }
-  .stats { grid-template-columns: 1fr 1fr; } .attr { grid-template-columns: 1fr; } .legend { grid-template-columns: 1fr 1fr; }
+  .stats { grid-template-columns: 1fr 1fr; } .attr, .trust { grid-template-columns: 1fr; } .legend { grid-template-columns: 1fr 1fr; }
   .hero-num .n { font-size: 48px; } .log > div { grid-template-columns: 64px minmax(0, 1fr); } .log .k { display: none; }
 }
 </style>
@@ -243,6 +257,16 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
       <div class="drv" id="drivers"><div class="empty">Waiting for batond…</div></div>
     </section>
   </div>
+
+  <section class="panel wide" aria-label="Trust">
+    <div class="ph"><h2>Trust</h2><span class="tag">checked before a build ever starts</span></div>
+    <div class="trust">
+      <div class="tc"><div class="label">Last build</div><div class="big" id="t-build">—</div><div class="sub" id="t-build-sub">No push yet.</div></div>
+      <div class="tc"><div class="label">Policy</div><div class="big" id="t-pol">—</div><div class="sub" id="t-pol-sub">/etc/baton/policy.conf</div></div>
+      <div class="tc"><div class="label">Audit chain</div><div class="big" id="t-audit">—</div><div class="sub" id="t-audit-sub">Every event carries the SHA-256 of the one before.</div></div>
+    </div>
+    <div class="refusals" id="refusals"></div>
+  </section>
 
   <section class="panel wide" id="chaos" style="display:none" aria-label="Chaos matrix">
     <div class="ph"><h2>Chaos matrix</h2><span class="tag">one injected fault per upgrade, at every protocol step</span></div>
@@ -491,9 +515,51 @@ function onChaos(text) {
   }
 }
 
+/* ---------------------------------------------------- trust */
+function onTrust(d) {
+  const name = d.binary.split("/").pop();
+  $("t-build").textContent = name;
+  $("t-build").className = "big ok";
+  $("t-build-sub").innerHTML = "";
+  const sub = $("t-build-sub");
+  sub.append(d.signed ? `signed by ${d.key} · signature good` : "not signed · policy allows it");
+  sub.append(document.createElement("br"));
+  sub.append(`sha256 ${d.sha256.slice(0, 16)} · ${fmt.format(d.size)} bytes`);
+  $("t-pol").textContent = d.path;
+  $("t-pol-sub").textContent = d.policy;
+}
+function onTrustEvent(e) {
+  if (e.seq) {
+    $("t-audit").textContent = `#${fmt.format(e.seq)} · ${e.hash.slice(0, 12)}`;
+    if (!$("t-audit").classList.contains("bad")) $("t-audit").className = "big ok";
+  }
+  if (e.kind === "audit" || (e.kind === "error" && /^audit log/.test(e.text))) {
+    $("t-audit-sub").textContent = e.text.replace(/^audit log \S+: /, "at start: ");
+    if (/TAMPERED/.test(e.text)) $("t-audit").className = "big bad";
+  }
+  if (e.kind === "policy" && /policy\.conf|built-in/.test(e.text) && $("t-pol").textContent === "—") {
+    $("t-pol").textContent = "loaded";
+    $("t-pol-sub").textContent = e.text;
+  }
+  if (e.kind === "refused" && !e.push) {
+    const m = e.text.match(/^push of (\S+) to (\S+) by (\S+) refused: (.*)$/);
+    $("t-build").textContent = m ? m[1] : "refused";
+    $("t-build").className = "big bad";
+    $("t-build-sub").textContent = m ? `REFUSED · ${m[4]}` : e.text;
+    const box = $("refusals");
+    const row = document.createElement("div");
+    row.innerHTML = "<span></span>";
+    row.firstChild.textContent = m ? `${m[3]} → ${m[2]}` : "refused";
+    row.append(m ? m[4] : e.text);
+    box.prepend(row);
+    while (box.children.length > 4) box.lastChild.remove();
+  }
+}
+
 /* ---------------------------------------------------- events */
 function onEvent(e) {
   if (e.kind === "chaos") onChaos(e.text);
+  onTrustEvent(e);
   const t = now();
   if (e.kind === "spawn") { endPush(t); pushOpen = { id: e.push, t0: t }; }
   else if (e.kind === "commit" || e.kind === "refused" ||
@@ -544,10 +610,11 @@ function onRegistry(r) {
     for (const d of list.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))) {
       const b = document.createElement("div");
       b.className = "build " + d.role;
-      b.innerHTML = `<span class="role ${d.role}"></span><span class="ver"></span><span class="pid"></span>`;
+      b.innerHTML = `<span class="role ${d.role}"></span><span class="ver"></span><span class="pid"></span><span class="usr"></span>`;
       b.children[0].textContent = d.role;
       b.children[1].textContent = d.version;
       b.children[2].textContent = "pid " + d.pid;
+      b.children[3].textContent = d.user ? "as " + d.user : "";
       el.lastChild.appendChild(b);
     }
     box.appendChild(el);
@@ -588,6 +655,7 @@ function connect() {
     else if (d.type === "event") onEvent(d);
     else if (d.type === "handoff") onHandoff(d);
     else if (d.type === "registry") onRegistry(d);
+    else if (d.type === "trust") onTrust(d);
   };
 }
 connect();

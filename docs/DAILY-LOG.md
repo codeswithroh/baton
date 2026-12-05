@@ -106,3 +106,118 @@ threads got fully committed stacks).
 
 Signed builds, tamper-evident audit log, least privilege and secpol, upgrade
 policy file.
+
+## Dec 5, 2026: Day 2, enterprise trust
+
+Numbers are from QNX 8.0 (aarch64) in QEMU on the Mac, fully emulated (TCG),
+control loop at 200 Hz. They describe Baton and the demo's software only.
+
+### Built
+
+- **Item 0, the stray client error.** The error was an IMU read failing with
+  EAGAIN, not the motor, and it also happened with no upgrade running (two
+  of the four I caught landed between scenarios). The IMU driver's seqlock
+  reader gave up after 16 tries when the simulated device was stopped in the
+  middle of an update (the emulator can pause a vCPU for that long). Fix: the
+  device now double-buffers its sample (two slots and a CUR register, like
+  latched IMU registers), so a stalled writer never blocks a reader. Driver
+  `imu` 1.1.0, register block now 0x30 bytes. Host test
+  `imu read while the device is stalled mid-update`.
+- **Signed builds.** `baton keygen`, `baton sign`, `baton verify` (on the
+  target and, as `build/host/baton`, on the Mac). Ed25519 via the SDP's
+  libcrypto. `BINARY.sig` is a short text file over the binary's SHA-256 and
+  size. batond checks it against `/etc/baton/trusted/*.pub` (files and
+  directory must not be writable by others) before the binary is started.
+  If anyone but root could change the binary after the check, batond starts
+  a private copy of the exact bytes it checked (`/var/baton/builds/<push>/`).
+  `scripts/vm.sh deploy` signs every driver build with a demo key kept in
+  `build/keys/` (gitignored).
+- **Tamper-evident audit log.** Every batond event, refusals included, goes
+  to `/var/baton/audit.log` as a record holding the SHA-256 of the one
+  before. batond continues a verified log after a restart; a log that fails
+  is kept aside and the new chain's first record says why. slog2 lines carry
+  each record's hash. `baton audit verify` walks the chain and compares its
+  end with the head batond holds (`BM_AUDIT`), so a cut-off end is caught.
+- **Least privilege.** `--user NAME` in libbaton: map the device as root,
+  keep `PATHSPACE` (and `MEM_PHYS` with `--phys`) for the non-root user via
+  `procmgr_ability()`, lock them, deny `SETUID`/`SETGID`/`SPAWN_SETUID`,
+  then `setuid`. Demo drivers run as `batondrv` (uid 901). batond reads each
+  driver's uid with `ConnectClientInfoExt` and kills an incoming build that
+  does not run as the policy's `run-as` user. Drivers accept control
+  messages only from root and their own uid. `baton push` and `baton note`
+  need root or group `baton`. `target/setup.sh` adds the users and files.
+- **Policy file.** `/etc/baton/policy.conf` (`target/policy.conf`): per path
+  signature required, push group, run-as user, minimum shadow ops and watch,
+  maximum budget, whether shadow or output checks may be skipped, and the
+  defaults for pushes that leave them out. Read on every push; a file that
+  does not parse refuses every push. `baton policy check` prints the rules.
+- New scenarios: `unsigned`, `tampered`, `noshadow`, `intruder`, `audit`.
+- Dashboard: a Trust panel (last build and its signature, policy for the
+  path, audit head, the last refusals) and the user each driver runs as.
+  Screenshot: [dashboard-trust.png](dashboard-trust.png).
+- Host tests: 111 checks (was 45): SHA-256 vectors, audit chain edit,
+  re-seal, delete, cut-short and truncation, policy parsing and limits,
+  sign/verify with tampered binary, impostor key, untrusted key, unsafe
+  trust store, and the in-place path check.
+
+### Two things found and fixed on the way
+
+1. **Budget misses stopped reaching batond** once drivers ran as non-root:
+   `MsgSendPulse` to batond (root) fails with EPERM, so `slow` committed
+   instead of rolling back. Misses now go to a reporter thread that sends a
+   `BM_VIOLATION` message; the client's op only records and signals.
+2. **The clients-held time tripled** (soak 20 median 1,532 us, p95 25 ms).
+   A/B on the same VM: Day 1 binaries 326 us; new drivers with the old
+   batond 294 us; new batond 1,102 us; new batond spawning the original
+   file 434 us. Cause: starting every push from a fresh copy gives the
+   build new code pages, which the emulator has to translate again, some of
+   it inside the hold. Not the audit write (deferring it did not help) and
+   not page faults (`mlockall` did not help; removed). Fix: start the binary
+   in place when only root can change it (file and every directory above it
+   owned by root and not writable by others); copy only otherwise.
+
+### Verification
+
+- `make test`: 111 checks, 0 failed. `make qnx ARCH=aarch64le` (`-Werror`):
+  clean.
+- Scenarios on QNX, drivers as `batondrv`: good committed; bad refused in
+  shadow (write #173); slow rolled back on a budget miss (2,012 us op,
+  budget 500 us; clients held 1,154 us during take-back); crash resumed by
+  the standby; unsigned, tampered, noshadow and intruder refused before
+  anything started. Balance loop 0 I/O errors, pendulum up.
+- `scenario.sh audit`: 2,061 records intact and equal to batond's head; an
+  edited copy reported at line 1030; a copy with the last 3 records removed
+  reported as cut off.
+- **Soak: 100 of 100 committed** in 220 s; clients held median 382 us, p95
+  860 us, worst 1,832 us (Day 1: 450 / 1,590 / 4,636 us); 43,780 cycles,
+  141 late, 0 motor errors, 0 IMU errors, same pid.
+- **Chaos matrix: 17 of 17 pass** (76 s). The `out.*` kill cells now show
+  client errors (11, 7, 1, 1, 1) where the Day 1 matrix showed 0. Not a
+  regression: the Day 1 binaries give the same counts (11, 7, 1) for those
+  cells when run from a fresh demo. They kill the process that holds the
+  client's connection, which the README lists as a limit (the client
+  reopens). Day 1's 0 depended on the connection living in an older relay.
+
+### Known issues
+
+- Driver-side control-message checks (`sender_ok`) are exercised by every
+  scenario (batond and peer builds are accepted) but no test sends a
+  control message from another user yet.
+- Audit records written during a handoff are held in memory and flushed
+  after it; a batond crash in that window (at most 500 ms) loses them from
+  the file. slog2 still has them.
+- The policy and the run-as check apply to builds started by batond; the
+  first driver on a path is started by the operator, and batond only warns
+  if it runs as the wrong user.
+- `out.*` kill cells cost the client errors when the killed process holds
+  its connection (see above).
+- secpol: not done (see ROADMAP).
+
+### Needs Rohit
+
+- Nothing blocking. The demo signing key is in `build/keys/` (not
+  committed); for the submission video that is fine.
+
+### Tomorrow (Day 3)
+
+Flight recorder and `baton replay`, shadow coverage, incident report.

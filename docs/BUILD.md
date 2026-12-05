@@ -128,6 +128,24 @@ dashboard destination:
 `baton ls` shows who owns each path. `baton log` follows every event.
 `slog2info -b batond` shows the audit trail.
 
+### Trust setup
+
+`target/setup.sh` (run once as root) adds group `baton` (may push), user
+`batondrv` (drivers drop root to it), `/etc/baton/policy.conf`,
+`/etc/baton/trusted/` and `/var/baton` (audit log). Sign builds with a key
+only you hold:
+
+```sh
+make host-tools                                   # build/host/baton on the Mac or Linux host
+build/host/baton keygen build/keys baton-release  # once; keep the .key private
+build/host/baton sign build/keys/baton-release.key build/aarch64le/motor-* build/aarch64le/imu
+```
+
+Copy each `BINARY.sig` next to its binary and `baton-release.pub` into
+`/etc/baton/trusted/`. `scripts/vm.sh deploy` does all of this for the VM.
+On the target: `baton verify BINARY`, `baton policy check`,
+`baton audit verify`.
+
 ### Chaos tests
 
 Fault injection is off unless batond runs with `-F`:

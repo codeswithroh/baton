@@ -40,7 +40,7 @@ def broadcast(line):
         return
     if msg.get("type") == "registry":
         last_registry = line
-    elif msg.get("type") in ("event", "handoff"):
+    elif msg.get("type") in ("event", "handoff", "trust"):
         recent_events.append(line)
     with clients_lock:
         for q in list(clients):

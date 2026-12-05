@@ -27,12 +27,25 @@ $(HOSTOUT):
 $(HOSTOUT)/motor_v%.o: drivers/motor/motor_ops.c drivers/motor/motor.h include/baton/baton.h | $(HOSTOUT)
 	$(HOST_CC) $(HOST_CFLAGS) -DMOTOR_VARIANT=$* -Dmotor_driver=motor_driver_v$* -c $< -o $@
 
-$(HOSTOUT)/test_baton: test/test_main.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) lib/core.h | $(HOSTOUT)
-	$(HOST_CC) $(HOST_CFLAGS) test/test_main.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) -lm -o $@
+# OpenSSL 3 for the Ed25519 half of lib/trust (Homebrew on macOS, the
+# system's libcrypto on Linux)
+OPENSSL_PREFIX ?= $(shell brew --prefix openssl@3 2>/dev/null)
+HOST_SSL := $(if $(OPENSSL_PREFIX),-I$(OPENSSL_PREFIX)/include -L$(OPENSSL_PREFIX)/lib) -lcrypto
+TRUST_SRC := lib/trust.c lib/trust_ossl.c
+TRUST_HDR := lib/trust.h
 
-.PHONY: test
-test: $(HOSTOUT)/test_baton
+$(HOSTOUT)/test_baton: test/test_main.c test/test_trust.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) lib/core.h drivers/imu/imu.h $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
+	$(HOST_CC) $(HOST_CFLAGS) test/test_main.c test/test_trust.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) $(TRUST_SRC) $(HOST_SSL) -lm -o $@
+
+# keygen / sign / verify / audit verify / policy check on the Mac
+$(HOSTOUT)/baton: cli/host_main.c cli/offline.c cli/offline.h $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
+	$(HOST_CC) $(HOST_CFLAGS) cli/host_main.c cli/offline.c $(TRUST_SRC) $(HOST_SSL) -o $@
+
+.PHONY: test host-tools
+test: $(HOSTOUT)/test_baton $(HOSTOUT)/baton
 	./$(HOSTOUT)/test_baton
+
+host-tools: $(HOSTOUT)/baton
 
 # ------------------------------------------------------------------- QNX
 
@@ -57,6 +70,7 @@ $(OUT)/libbaton.a: $(LIB_SRC) $(LIB_HDR) | $(OUT)
 	$(QCC) $(QFLAGS) -c lib/qnx_resmgr.c -o $(OUT)/qnx_resmgr.o
 	$(QCC) -Vgcc_nto$(ARCH) -A $@ $(OUT)/core.o $(OUT)/qnx_resmgr.o
 
+# drivers drop root (libbaton --user) and keep only the abilities they need
 motor_variant = $(if $(findstring crash,$(1)),5,$(if $(findstring slow,$(1)),4,$(if $(findstring bad,$(1)),3,$(if $(findstring 2.0.0,$(1)),2,1))))
 
 $(OUT)/motor-%: drivers/motor/motor_ops.c drivers/motor/main.c drivers/motor/motor.h $(OUT)/libbaton.a
@@ -65,16 +79,16 @@ $(OUT)/motor-%: drivers/motor/motor_ops.c drivers/motor/main.c drivers/motor/mot
 $(OUT)/imu: drivers/imu/imu_ops.c drivers/imu/main.c drivers/imu/imu.h $(OUT)/libbaton.a
 	$(QCC) $(QFLAGS) drivers/imu/imu_ops.c drivers/imu/main.c $(OUT)/libbaton.a -o $@
 
-$(OUT)/batond: batond/batond.c lib/proto.h | $(OUT)
-	$(QCC) $(QFLAGS) batond/batond.c -lslog2 -lsocket -o $@
+$(OUT)/batond: batond/batond.c lib/proto.h $(TRUST_SRC) $(TRUST_HDR) cli/offline.h | $(OUT)
+	$(QCC) $(QFLAGS) batond/batond.c $(TRUST_SRC) -lslog2 -lsocket -lcrypto -o $@
 
-$(OUT)/baton: cli/baton.c lib/proto.h | $(OUT)
-	$(QCC) $(QFLAGS) cli/baton.c -o $@
+$(OUT)/baton: cli/baton.c cli/offline.c cli/offline.h lib/proto.h $(TRUST_SRC) $(TRUST_HDR) | $(OUT)
+	$(QCC) $(QFLAGS) cli/baton.c cli/offline.c $(TRUST_SRC) -lcrypto -o $@
 
-$(OUT)/plant: apps/plant/plant.c sim/model.c sim/model.h | $(OUT)
+$(OUT)/plant: apps/plant/plant.c sim/model.c sim/model.h drivers/imu/imu.h | $(OUT)
 	$(QCC) $(QFLAGS) apps/plant/plant.c sim/model.c -lm -lsocket -o $@
 
-$(OUT)/balance: apps/balance/balance.c sim/model.c sim/model.h | $(OUT)
+$(OUT)/balance: apps/balance/balance.c sim/model.c sim/model.h drivers/imu/imu.h | $(OUT)
 	$(QCC) $(QFLAGS) apps/balance/balance.c sim/model.c -lm -lsocket -o $@
 
 # ---------------------------------------------------------------- deploy
@@ -85,7 +99,10 @@ TARGET_DIR ?= /data/home/qnxuser/baton
 .PHONY: deploy
 deploy: qnx
 	ssh $(TARGET) "mkdir -p $(TARGET_DIR)"
-	scp $(QNX_BINS) target/demo.sh target/scenario.sh $(TARGET):$(TARGET_DIR)/
+	scp $(QNX_BINS) target/demo.sh target/scenario.sh target/chaos.sh target/setup.sh \
+	    target/policy.conf $(TARGET):$(TARGET_DIR)/
+	@echo "now sign the driver builds (build/host/baton sign KEY ...), copy the .sig files"
+	@echo "and your .pub key next to them, and run $(TARGET_DIR)/setup.sh as root"
 
 .PHONY: clean
 clean:

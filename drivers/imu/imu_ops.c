@@ -38,22 +38,23 @@ static ssize_t imu_read(void *vs, void *vo, baton_dev_t *dev, void *buf, size_t 
         s->not_ready++;
         return -EAGAIN;
     }
-    /* The device may be mid-update (odd SEQ) or update while we read (SEQ
-     * changed). Back off briefly between attempts; on a busy or emulated
-     * board the writer can hold the update window for a few microseconds. */
+    /* Take the slot the device presents. Its sequence lock only fails if
+     * the device lapped us (published two samples while we read one); then
+     * the next CUR names a complete slot. */
     for (int attempt = 0; attempt < 16; attempt++) {
-        if (attempt)
+        if (attempt > 1)
             baton_delay_us(dev, 5);
-        uint32_t s1 = baton_rd32(dev, IMU_REG_SEQ);
+        uint32_t base = IMU_SLOT(baton_rd32(dev, IMU_REG_CUR));
+        uint32_t s1 = baton_rd32(dev, base + IMU_S_SEQ);
         if (s1 & 1u) {
             s->retries++;
             continue;
         }
-        smp.angle_urad    = (int32_t)baton_rd32(dev, IMU_REG_ANGLE);
-        smp.angvel_urad_s = (int32_t)baton_rd32(dev, IMU_REG_ANGVEL);
-        smp.pos_um        = (int32_t)baton_rd32(dev, IMU_REG_POS);
-        smp.vel_um_s      = (int32_t)baton_rd32(dev, IMU_REG_VEL);
-        uint32_t s2 = baton_rd32(dev, IMU_REG_SEQ);
+        smp.angle_urad    = (int32_t)baton_rd32(dev, base + IMU_S_ANGLE);
+        smp.angvel_urad_s = (int32_t)baton_rd32(dev, base + IMU_S_ANGVEL);
+        smp.pos_um        = (int32_t)baton_rd32(dev, base + IMU_S_POS);
+        smp.vel_um_s      = (int32_t)baton_rd32(dev, base + IMU_S_VEL);
+        uint32_t s2 = baton_rd32(dev, base + IMU_S_SEQ);
         if (s1 != s2) {
             s->retries++;
             continue;
@@ -110,7 +111,7 @@ static int imu_import(void *vs, baton_tlv_r *r, uint32_t from_abi)
 
 const baton_driver_t imu_driver = {
     .name = "imu",
-    .version = "1.0.0",
+    .version = "1.1.0",
     .abi = 1,
     .state_size = sizeof(imu_state_t),
     .ocb_size = sizeof(imu_ocb_t),

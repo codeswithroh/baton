@@ -33,7 +33,9 @@ struct bocb;
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -44,6 +46,7 @@ struct bocb;
 #include <sys/dispatch.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
 #include <sys/syspage.h>
 #include <devctl.h>
 
@@ -114,6 +117,7 @@ static struct {
 
     /* device options, reused by batond when it spawns a newer build */
     char        devargs[256];
+    char        user[32];       /* --user: drop root to this user */
     char        shm_name[64];
     uint64_t    phys;
     size_t      dev_off, dev_size;
@@ -361,6 +365,34 @@ static void shadow_stop_locked(void)
 
 /* --------------------------------------------------------- watch */
 
+/* Budget misses are handed to a reporter thread, which tells batond; the
+ * client's op only records the miss and signals. */
+static struct {
+    pthread_mutex_t m;
+    pthread_cond_t  cv;
+    uint32_t        worst_us, count;
+    int             started;
+} vio = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0 };
+
+static void *violation_reporter(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&vio.m);
+        while (!vio.count)
+            pthread_cond_wait(&vio.cv, &vio.m);
+        bm_violation_t v = { { BM_VIOLATION, 0, 0 }, vio.worst_us, vio.count };
+        vio.worst_us = vio.count = 0;
+        pthread_mutex_unlock(&vio.m);
+        bm_status_reply_t r;
+        uint64_t ns = 1000000000ull;
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL);
+        if (g.batond >= 0 && MsgSend(g.batond, &v, sizeof v, &r, sizeof r) == -1)
+            LOG("could not report a budget miss (%u us) to batond: %s", v.us, strerror(errno));
+    }
+    return NULL;
+}
+
 static void watch_check(uint64_t t0)
 {
     if (!g.watch || g.budget_us == 0)
@@ -368,12 +400,17 @@ static void watch_check(uint64_t t0)
     uint64_t dt = now_us() - t0;
     if (dt <= g.budget_us)
         return;
+    VLOG("budget miss: %llu us (budget %u us)", (unsigned long long)dt, g.budget_us);
     uint64_t t = now_us();
-    if (t - g.last_violation < 10000)       /* at most one pulse per 10 ms */
+    if (t - g.last_violation < 10000)       /* at most one report per 10 ms */
         return;
     g.last_violation = t;
-    if (g.batond >= 0)
-        MsgSendPulse(g.batond, -1, BP_VIOLATION, (int)(dt > 0x7fffffff ? 0x7fffffff : dt));
+    pthread_mutex_lock(&vio.m);
+    if (dt > vio.worst_us)
+        vio.worst_us = dt > 0x7fffffff ? 0x7fffffff : (uint32_t)dt;
+    vio.count++;
+    pthread_cond_signal(&vio.cv);
+    pthread_mutex_unlock(&vio.m);
 }
 
 /* ------------------------------------------------------ open / close */
@@ -1025,6 +1062,15 @@ static void on_quiesce(message_context_t *ctp, const bm_quiesce_t *m)
         return;
     }
     reply_status(ctp, 0, 0);        /* accepted; the result follows as BM_DONE */
+    {
+        /* introduce ourselves now, so the incoming build's sender check is
+         * done before the hold, not inside it */
+        bm_hdr_t ping = { BM_PING, 0, 0 };
+        bm_status_reply_t pr;
+        uint64_t ns = 200000000ull;
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL);
+        MsgSend(coid, &ping, sizeof ping, &pr, sizeof pr);
+    }
     if (m->stage[0]) {
         unsigned want = 0;
         pthread_mutex_lock(&g.lock);
@@ -1317,7 +1363,11 @@ static int pull_from(const char *owner, bm_hold_t *hold, uint32_t *ocbs, uint32_
     if (boosted) {
         hi = saved;
         hi.sched_priority = handoff_prio;
-        boosted = pthread_setschedparam(pthread_self(), SCHED_FIFO, &hi) == EOK;
+        int e = pthread_setschedparam(pthread_self(), SCHED_FIFO, &hi);
+        boosted = e == EOK;
+        if (!boosted)
+            LOG("handoff runs at priority %d: cannot raise it to %d: %s",
+                saved.sched_priority, handoff_prio, strerror(e));
     }
 
     bm_status_reply_t acc = { -EIO, 0 };
@@ -1476,10 +1526,53 @@ static void on_retire(message_context_t *ctp)
     }
 }
 
+/* Control messages (takeback, retire, state, ...) are accepted only from
+ * root (batond) and from processes running as our own user (the other
+ * builds of this driver): an ordinary user on the system cannot retire a
+ * driver or feed it state. The check is a kernel call, so a sender is
+ * remembered by (scoid, pid); the outgoing build pings the incoming one
+ * before the handoff so the check never lands inside the clients' hold. */
+#define MAX_SENDERS 16
+static struct { int scoid; pid_t pid; } senders[MAX_SENDERS];
+static unsigned nsenders;
+static pthread_mutex_t senders_m = PTHREAD_MUTEX_INITIALIZER;
+
+static int sender_ok(message_context_t *ctp)
+{
+    int scoid = ctp->info.scoid;
+    pid_t pid = ctp->info.pid;
+    pthread_mutex_lock(&senders_m);
+    for (unsigned i = 0; i < MAX_SENDERS && i < nsenders; i++)
+        if (senders[i].scoid == scoid && senders[i].pid == pid) {
+            pthread_mutex_unlock(&senders_m);
+            return 1;
+        }
+    pthread_mutex_unlock(&senders_m);
+    struct _client_info *ci = NULL;
+    if (ConnectClientInfoExt(scoid, &ci, 0) == -1)
+        return 0;
+    uid_t euid = ci->cred.euid;
+    ClientInfoExtFree(&ci);
+    if (euid != 0 && euid != geteuid()) {
+        LOG("refused a control message from pid %d (uid %d)", (int)pid, (int)euid);
+        return 0;
+    }
+    pthread_mutex_lock(&senders_m);
+    senders[nsenders % MAX_SENDERS].scoid = scoid;
+    senders[nsenders % MAX_SENDERS].pid = pid;
+    nsenders++;
+    pthread_mutex_unlock(&senders_m);
+    return 1;
+}
+
 static int msg_handler(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
     (void)flags; (void)handle;
     const void *msg = ctp->msg;
+    if (!sender_ok(ctp)) {
+        MsgError(ctp->rcvid, EPERM);
+        return 0;
+    }
     switch (code) {
     case BM_SHADOW_BEGIN: on_shadow_begin(ctp, msg); break;
     case BM_SHADOW_END:   on_shadow_end(ctp); break;
@@ -1799,7 +1892,9 @@ void baton_usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s --path /dev/NAME (--shm NAME | --phys ADDR) [--offset N] --size N\n"
-        "          [--threads N] [--handoff-prio N (default 55)] [-v]\n"
+        "          [--user NAME] [--threads N] [--handoff-prio N (default 55)] [-v]\n"
+        "       --user: after mapping the device, drop root and keep only the\n"
+        "       abilities a driver needs (pathspace; mem_phys with --phys)\n"
         "       started by batond for a live upgrade:\n"
         "          ... --takeover CHANNEL --push ID [--no-shadow] [--relax-output]\n",
         prog);
@@ -1818,6 +1913,7 @@ static int parse_args(int argc, char **argv)
         else if (!strcmp(a, "--phys") && v)       { g.phys = strtoull(v, NULL, 0); i++; }
         else if (!strcmp(a, "--offset") && v)     { g.dev_off = strtoul(v, NULL, 0); i++; }
         else if (!strcmp(a, "--size") && v)       { g.dev_size = strtoul(v, NULL, 0); i++; }
+        else if (!strcmp(a, "--user") && v)       { strlcpy(g.user, v, sizeof g.user); i++; }
         else if (!strcmp(a, "-v"))                { g.verbose = 1; }
         else {
             devopt = 0;
@@ -1844,6 +1940,60 @@ static int parse_args(int argc, char **argv)
         baton_usage(g.prog);
         return -1;
     }
+    return 0;
+}
+
+/* Least privilege. Everything that needs root (mapping the device) is done
+ * by now; keep, for the non-root user we become, only what a driver needs
+ * from here on: PATHSPACE (attach its pathname and channel, also at a later
+ * cutover) and MEM_PHYS for a --phys device. Lock them, and lock away
+ * SETUID/SETGID/SPAWN_SETUID, so the process can never widen its rights or
+ * become root again. batond checks the uid of every build it starts. */
+static int drop_privileges(void)
+{
+    if (!g.user[0])
+        return 0;
+    struct passwd *pw = getpwnam(g.user);
+    if (!pw) {
+        LOG("--user %s: no such user", g.user);
+        return -1;
+    }
+    if (pw->pw_uid == 0) {
+        LOG("--user %s is root; that is not least privilege", g.user);
+        return -1;
+    }
+    uid_t uid = pw->pw_uid;
+    gid_t gid = pw->pw_gid;
+    if (geteuid() == uid)
+        return 0;               /* started as that user already */
+    if (geteuid() != 0) {
+        LOG("--user %s: started as uid %d, cannot switch", g.user, (int)geteuid());
+        return -1;
+    }
+    const unsigned keep = PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK;
+    const unsigned deny = PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
+    int rc = procmgr_ability(0,
+                             keep | PROCMGR_AID_PATHSPACE,
+                             (g.phys ? keep : deny) | PROCMGR_AID_MEM_PHYS,
+                             deny | PROCMGR_AID_SETUID,
+                             deny | PROCMGR_AID_SETGID,
+                             deny | PROCMGR_AID_SPAWN_SETUID,
+                             PROCMGR_AID_EOL);
+    if (rc != EOK) {
+        LOG("procmgr_ability: %s", strerror(rc));
+        return -1;
+    }
+    if (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1) {
+        LOG("dropping root to %s: %s", g.user, strerror(errno));
+        return -1;
+    }
+    if (setuid(0) == 0 || geteuid() == 0) {
+        LOG("still able to become root after dropping it; refusing to run");
+        return -1;
+    }
+    if (g.verbose)
+        LOG("running as %s (uid %d) with pathspace%s only", g.user, (int)uid,
+            g.phys ? " and mem_phys" : "");
     return 0;
 }
 
@@ -1896,6 +2046,12 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
     g.mount.funcs = &g.ocbfuncs;
     g.attr.mount = &g.mount;
 
+    /* map the device while we are still root, then drop root for good */
+    if (dev_map())
+        return 1;
+    if (drop_privileges())
+        return 1;
+
     /* our private channel for batond and peer builds: /dev/name/local/baton.PID */
     snprintf(g.name, sizeof g.name, "baton.%d", getpid());
     g.na = name_attach(g.dpp, g.name, 0);
@@ -1909,8 +2065,6 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
     }
 
     if (!takeover) {
-        if (dev_map())
-            return 1;
         if (drv->init && drv->init(g.state, &g.dev) != 0) {
             LOG("driver init failed");
             return 1;
@@ -1919,8 +2073,7 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
         if (path_attach())
             return 1;
     } else {
-        if (dev_map())          /* mapped now, touched only after BM_STATE */
-            return 1;
+        /* the device is mapped, but touched only after BM_STATE */
         g.dev.mode = BDEV_DETACHED;
         g.role = R_INCOMING;
         /* The dispatch layer sizes its receive contexts from the attachments
@@ -1959,6 +2112,10 @@ int baton_main(const baton_driver_t *drv, int argc, char **argv)
     if (takeover)
         fault_point("in.boot");
     hello(takeover);
+    if (takeover && !vio.started) {
+        pthread_t vt;
+        vio.started = pthread_create(&vt, NULL, violation_reporter, NULL) == EOK;
+    }
     LOG("%s %s on %s (abi %u)", takeover ? "incoming build for" : "serving",
         drv->version, g.path, drv->abi);
 

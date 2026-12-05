@@ -1,30 +1,36 @@
 # Chaos matrix
 
-Run on QNX baton 8.0.0 at 2026-12-03 21:42 UTC, 82 s.
+Run on QNX baton 8.0.0 at 2026-12-05 12:13 UTC, 76 s.
 Each row is one live upgrade of `/dev/motor0` with one fault injected; the balance
 loop ran throughout on its original file descriptors.
 
 | fault | what happens | result | owner after | client errors | late cycles | verdict |
 |---|---|---|---|---|---|---|
-| `in.boot:kill` | new build dies before it says hello | failed | 2.0.0 (old) | 0 | 0 | PASS |
-| `in.shadow:kill` | new build dies while replaying | failed | 2.0.0 (old) | 0 | 1 | PASS |
-| `in.shadow:stall=3000` | new build hangs while replaying | failed | 2.0.0 (old) | 0 | 1 | PASS |
-| `in.pull:kill` | new build dies after GO, before handoff | failed | 2.0.0 (old) | 0 | 3 | PASS |
-| `in.state:kill` | new build dies receiving the state | failed | 2.0.0 (old) | 0 | 7 | PASS |
-| `in.state:stall=2000` | new build hangs receiving the state | failed | 2.0.0 (old) | 0 | 1 | PASS |
-| `in.attached:kill` | new build dies right after taking the path | failed | 2.0.0 (old) | 0 | 0 | PASS |
-| `in.adopt:kill` | new build dies re-binding a client | rolled-back | 2.0.0 (old) | 0 | 0 | PASS |
-| `in.cutover:kill` | new build dies after the handoff | rolled-back | 2.0.0 (old) | 0 | 0 | PASS |
-| `in.watch:kill` | new build crashes in the watch window | rolled-back | 2.0.0 (old) | 0 | 0 | PASS |
-| `in.watch:stall=300` | new build stalls in the watch window | rolled-back | 2.0.0 (old) | 0 | 0 | PASS |
-| `out.shadow:kill` | running build dies while being shadowed | committed | 1.0.0 (new) | 0 | 0 | PASS |
-| `out.quiesce:kill` | running build dies at the start of the handoff | committed | 2.0.0 (new) | 0 | 0 | PASS |
-| `out.quiesce:stall=600` | running build hangs in the handoff | failed | 2.0.0 (old) | 0 | 1 | PASS |
-| `out.state:kill` | running build dies after sending its state | committed | 1.0.0 (new) | 0 | 0 | PASS |
-| `out.adopt:kill` | running build dies re-binding its clients | committed | 2.0.0 (new) | 0 | 0 | PASS |
-| `out.standby:kill` | standby dies during the watch window | committed | 1.0.0 (new) | 0 | 0 | PASS |
+| `in.boot:kill` | new build dies before it says hello | failed | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.shadow:kill` | new build dies while replaying | failed | 1.0.0 (old) | 0 | 2 | PASS |
+| `in.shadow:stall=3000` | new build hangs while replaying | failed | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.pull:kill` | new build dies after GO, before handoff | failed | 1.0.0 (old) | 0 | 2 | PASS |
+| `in.state:kill` | new build dies receiving the state | failed | 1.0.0 (old) | 0 | 2 | PASS |
+| `in.state:stall=2000` | new build hangs receiving the state | failed | 1.0.0 (old) | 0 | 2 | PASS |
+| `in.attached:kill` | new build dies right after taking the path | failed | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.adopt:kill` | new build dies re-binding a client | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.cutover:kill` | new build dies after the handoff | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.watch:kill` | new build crashes in the watch window | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.watch:stall=300` | new build stalls in the watch window | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |
+| `out.shadow:kill` | running build dies while being shadowed | committed | 2.0.0 (new) | 11 | 0 | PASS |
+| `out.quiesce:kill` | running build dies at the start of the handoff | committed | 1.0.0 (new) | 7 | 0 | PASS |
+| `out.quiesce:stall=600` | running build hangs in the handoff | failed | 1.0.0 (old) | 0 | 1 | PASS |
+| `out.state:kill` | running build dies after sending its state | committed | 2.0.0 (new) | 1 | 0 | PASS |
+| `out.adopt:kill` | running build dies re-binding its clients | committed | 1.0.0 (new) | 1 | 0 | PASS |
+| `out.standby:kill` | standby dies during the watch window | committed | 2.0.0 (new) | 1 | 0 | PASS |
 
 **17 of 17 cells pass.**
+
+Client errors in the `out.*` kill cells: in this run the balance loop's
+connection lived in the build that was killed, so its next ops failed and it
+reopened the device, as after any driver crash. The Day 1 binaries give the
+same counts for these cells from a fresh start; the Day 1 run showed 0
+because its connection lived in an older relay that survived.
 
 ## How to read it
 

@@ -107,6 +107,37 @@ late cycles.
 | `slow` | 2.0.2-slow: 2 ms "settle" wait per command (same behaviour, wrong timing) | passes shadow, misses the budget in watch, **rolled back live** |
 | `crash` | 2.0.3-crash, pushed with `--no-shadow` | crashes during watch, **standby resumes** |
 | `soak N` | alternating 1.0.0 and 2.0.0, N times | every upgrade committed while the loop runs; prints hold-time statistics |
+| `unsigned` | 2.0.0 copied without its signature | **refused** before it is started |
+| `tampered` | signed 2.0.0 with one byte appended | **refused**: sha256 no longer matches the signature |
+| `noshadow` | `--no-shadow` on `/dev/imu0` | **refused** by the policy for that path |
+| `intruder` | a push by `qnxuser`, not in group `baton` | **refused** |
+| `audit` | walks the audit chain, then an edited and a shortened copy | intact; both copies reported broken |
+
+## Trust
+
+A build has to pass four checks before it gets near the device.
+
+1. **Signed builds.** `baton sign KEY BINARY` writes `BINARY.sig` (Ed25519,
+   libcrypto from the SDP). batond checks it against the keys in
+   `/etc/baton/trusted/` before the binary is started. If anyone but root
+   could change the file after the check, batond starts a private copy of
+   the exact bytes it checked.
+2. **Policy.** `/etc/baton/policy.conf` sets, per path: who may push, whether
+   a signature is required, the minimum shadow ops and watch time, the
+   loosest budget, whether shadow may be skipped, and which user the driver
+   must run as. A policy file batond cannot parse refuses every push.
+   `baton policy check` prints the effective rules.
+3. **Least privilege.** Drivers map the device as root, then drop to
+   `batondrv` and keep only `PATHSPACE` (and `MEM_PHYS` for `--phys`) via
+   `procmgr_ability()`, locked. batond kills an incoming build that does not
+   run as the policy's user. Drivers accept control messages only from root
+   (batond) and their own user. `baton push` and `baton note` are allowed
+   only for root and group `baton` (`ConnectClientInfoExt` credentials).
+4. **Tamper-evident audit log.** Every batond event, refusals included, is a
+   record in `/var/baton/audit.log` that carries the SHA-256 of the previous
+   one. `baton audit verify` walks the chain and compares its end with the
+   head batond holds in memory, so an edit, an insert, a deletion or a cut
+   end is reported with the line. slog2 keeps each record's hash too.
 
 ## Proven against faults
 
@@ -115,8 +146,10 @@ stalls the new build or the running build during shadow, at the handoff,
 while state is in flight, while clients are re-bound, after cutover and in
 the watch window. Each of the 17 cells must end with exactly one owner, the
 right build serving, nothing left behind, the same client process still
-running and the pendulum up. Latest run on QNX 8.0: **17 of 17 pass**, with
-zero client errors ([docs/chaos-matrix.md](docs/chaos-matrix.md)).
+running and the pendulum up. Latest run on QNX 8.0: **17 of 17 pass**. Every
+`in.*` cell costs the client nothing; an `out.*` kill costs a few errors when
+the killed process held the client's connection
+([docs/chaos-matrix.md](docs/chaos-matrix.md)).
 
 ![Late-cycle attribution and the chaos matrix on the dashboard](docs/dashboard-chaos.png)
 
@@ -142,7 +175,12 @@ On the target, as root (the drivers attach under `/dev`):
 /data/baton/scenario.sh slow
 /data/baton/scenario.sh crash
 /data/baton/scenario.sh soak 20
+/data/baton/scenario.sh unsigned     # and tampered, noshadow, intruder, audit
 ```
+
+First run `/data/baton/setup.sh` once (users `batondrv` and group `baton`,
+`/etc/baton/policy.conf`, trusted keys). `scripts/vm.sh deploy` signs the
+builds and does this for the QEMU VM.
 
 On the host:
 
@@ -168,9 +206,11 @@ or Linux, and for QEMU and Raspberry Pi 5 targets.
 | `lib/qnx_resmgr.c` `ocb_calloc()`, `io_read/write/devctl()` | custom OCBs via `iofunc_mount_t`, `iofunc_*_verify`, `resmgr_msgread`, `MsgReply(v)` |
 | `lib/qnx_resmgr.c` `on_quiesce()`, `on_state()`, `pull_from()` | handoff over native `MsgSend`/`MsgSendv`/`MsgRead`, `name_attach`/`name_open`, `message_attach` on the resmgr's dispatch |
 | `lib/qnx_resmgr.c` `relay_*()`, `adopt_locked()` | relaying through the pathname space, connection adoption with a private `devctl` |
-| `lib/qnx_resmgr.c` `watch_check()` | `ClockCycles()` budget checks, `MsgSendPulse` to batond (never blocks the driver) |
+| `lib/qnx_resmgr.c` `watch_check()` | `ClockCycles()` budget checks, handed to a reporter thread that tells batond (the client's op never waits) |
+| `lib/qnx_resmgr.c` `drop_privileges()`, `sender_ok()` | `procmgr_ability()` (keep `PATHSPACE`, lock the rest), `setuid`; `ConnectClientInfoExt` on control messages |
+| `lib/trust_ossl.c` | Ed25519 with the SDP's `libcrypto` |
 | `lib/qnx_resmgr.c` `dev_map()` | `mmap_device_memory()` for real registers, `shm_open` for the simulated board |
-| `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `_PULSE_CODE_DISCONNECT` to notice any driver dying, `ConnectClientInfoExt`, `TimerTimeout`, `posix_spawn`, **slog2** audit log |
+| `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `_PULSE_CODE_DISCONNECT` to notice any driver dying, `ConnectClientInfoExt` (push group, driver uid), `TimerTimeout`, `posix_spawn`, hash-chained audit log mirrored to **slog2** |
 | `lib/qnx_resmgr.c` `pull_from()`, `on_done()` | handoff requested asynchronously (accept, then `BM_DONE`) so neither build is ever reply-blocked on the other while the other is reply-blocked on it: either can be killed at any step |
 | `apps/balance/balance.c` | `SCHED_FIFO` loop driven by a timer pulse, `ClockCycles` deadlines |
 
@@ -189,7 +229,11 @@ control loop. None of it measures QNX itself or compares it with another OS.
   extra message hop until the client reopens the path.
 - One upgrade per path at a time; thread pools assume a handful of concurrent
   clients per driver.
-- No secpol policy ships yet; the demo runs as root.
+- No secpol policy ships yet: drivers drop root with `procmgr_ability()`,
+  but the image is built with `--secpol=no`. `plant`, `balance` and batond
+  run as root.
+- The private signing key for the demo lives in `build/keys/` on the build
+  host. A real deployment keeps it off the build machine.
 - If the process a client's connection lives in is killed outright (not
   upgraded), that client must reopen the device, as after any driver crash.
 
