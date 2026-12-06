@@ -8,6 +8,8 @@
  *   baton verify [-k DIR] BINARY...  check BINARY.sig against trusted keys
  *   baton audit verify [FILE]        walk the audit chain
  *   baton policy check [FILE]        parse a policy file, print each rule
+ *   baton incidents [DIR]            list the incidents refused and rolled-back
+ *                                    pushes left (default /var/baton/incidents)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 
 #include "offline.h"
 #include "../lib/trust.h"
@@ -176,6 +179,87 @@ static int cmd_policy(int argc, char **argv)
     return 0;
 }
 
+void baton_incident_path(const char *arg, char *out, size_t cap)
+{
+    size_t n = strspn(arg, "0123456789");
+    if (n && !arg[n])
+        snprintf(out, cap, "%s/%s", BATON_INCIDENT_DIR, arg);
+    else
+        snprintf(out, cap, "%s", arg);
+}
+
+int baton_incident_field(const char *dir, const char *key, char *out, size_t cap)
+{
+    char path[512], line[512];
+    snprintf(path, sizeof path, "%s/incident.txt", dir);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    size_t kl = strlen(key);
+    int rc = -1;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, kl) && line[kl] == ':' && line[kl + 1] == ' ') {
+            line[strcspn(line, "\n")] = 0;
+            snprintf(out, cap, "%s", line + kl + 2);
+            rc = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return rc;
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int cmd_incidents(int argc, char **argv)
+{
+    const char *root = argc > 0 ? argv[0] : BATON_INCIDENT_DIR;
+    DIR *d = opendir(root);
+    if (!d) {
+        fprintf(stderr, "baton incidents: %s: %s\n", root, strerror(errno));
+        return 4;
+    }
+    uint32_t ids[256];
+    size_t n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < sizeof ids / sizeof ids[0]) {
+        char *end;
+        unsigned long id = strtoul(e->d_name, &end, 10);
+        if (*end == 0 && e->d_name[0])
+            ids[n++] = (uint32_t)id;
+    }
+    closedir(d);
+    qsort(ids, n, sizeof ids[0], cmp_u32);
+    if (!n) {
+        printf("no incidents in %s\n", root);
+        return 0;
+    }
+    printf("%-4s %-19s %-12s %-24s %-5s %s\n", "ID", "TIME", "OUTCOME", "BUILD", "REC", "REASON");
+    for (size_t i = 0; i < n; i++) {
+        char dir[512], t[64] = "?", oc[32] = "?", from[32] = "?", to[40] = "?", rec[64] = "",
+             why[512] = "";
+        snprintf(dir, sizeof dir, "%s/%u", root, ids[i]);
+        baton_incident_field(dir, "time", t, sizeof t);
+        baton_incident_field(dir, "outcome", oc, sizeof oc);
+        baton_incident_field(dir, "from", from, sizeof from);
+        baton_incident_field(dir, "to", to, sizeof to);
+        baton_incident_field(dir, "recording", rec, sizeof rec);
+        if (baton_incident_field(dir, "detail", why, sizeof why))
+            baton_incident_field(dir, "reason", why, sizeof why);
+        char build[80];
+        snprintf(build, sizeof build, "%s -> %s", from, to);
+        if (strlen(why) > 70)
+            strcpy(why + 66, " ...");
+        printf("%-4u %-19s %-12s %-24s %-5s %s\n", ids[i], t, oc, build,
+               strncmp(rec, "none", 4) && rec[0] ? "yes" : "no", why);
+    }
+    return 0;
+}
+
 int baton_offline(int argc, char **argv)
 {
     if (argc < 2)
@@ -189,5 +273,7 @@ int baton_offline(int argc, char **argv)
         return cmd_verify(argc - 2, argv + 2);
     if (!strcmp(c, "policy"))
         return cmd_policy(argc - 2, argv + 2);
+    if (!strcmp(c, "incidents"))
+        return cmd_incidents(argc - 2, argv + 2);
     return -1;
 }

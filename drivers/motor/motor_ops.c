@@ -255,6 +255,25 @@ static int motor_import(void *vs, baton_tlv_r *r, uint32_t from_abi)
     return rc < 0 ? -EINVAL : 0;
 }
 
+/* for coverage and incident reports: FORCE in newtons, not raw mN */
+static const baton_reg_desc_t motor_regs[] = {
+    { MOTOR_REG_CTRL,   "CTRL",   "",  0,    0 },
+    { MOTOR_REG_FORCE,  "FORCE",  "N", 1000, 1 },
+    { MOTOR_REG_STATUS, "STATUS", "",  0,    0 },
+    { MOTOR_REG_TEMP,   "TEMP",   "C", 100,  1 },
+    { 0, NULL, NULL, 0, 0 },
+};
+
+static const baton_cmd_desc_t motor_cmds[] = {
+    { DCMD_MOTOR_ENABLE,    "ENABLE" },
+    { DCMD_MOTOR_SET_LIMIT, "SET_LIMIT" },
+    { DCMD_MOTOR_GET_STATS, "GET_STATS" },
+#if MOTOR_ABI >= 2
+    { DCMD_MOTOR_SET_SLEW,  "SET_SLEW" },
+#endif
+    { 0, NULL },
+};
+
 const baton_driver_t motor_driver = {
     .name = "motor",
     .version = MOTOR_VERSION,
@@ -269,4 +288,7 @@ const baton_driver_t motor_driver = {
     .devctl = motor_devctl,
     .export_state = motor_export,
     .import_state = motor_import,
+    .regs = motor_regs,
+    .cmds = motor_cmds,
+    .write_as = "FORCE",        /* write() carries a force command in mN */
 };

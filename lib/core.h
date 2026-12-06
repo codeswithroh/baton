@@ -45,6 +45,8 @@ typedef struct baton_rec {
     uint32_t arg;       /* READ: bytes requested; DEVCTL: dcmd */
     uint32_t cap;       /* DEVCTL: output capacity offered to the driver */
     int32_t  status;    /* >= 0 result, < 0 -errno */
+    uint32_t wait_us;   /* time the op asked to busy-wait (baton_delay_us) */
+    uint64_t t_us;      /* CLOCK_MONOTONIC when the live build finished it */
     uint16_t in_len;
     uint16_t out_len;
     uint16_t nmmio;
@@ -85,8 +87,10 @@ struct baton_dev {
     baton_rec_t        *replay;
     uint16_t            replay_wpos;     /* next expected write index */
     enum baton_div      div;
-    uint32_t            div_off;
+    uint32_t            div_off;        /* register the new build touched */
+    uint32_t            div_live_off;   /* register the live build touched there */
     uint32_t            div_want, div_got;
+    uint32_t            wait_us;        /* waits the op asked for (REPLAY) */
 
     /* LIVE: delay implementation; NULL means busy-wait on a monotonic clock */
     void              (*delay)(uint32_t us);
@@ -94,6 +98,7 @@ struct baton_dev {
 
 void        baton_dev_init_live(baton_dev_t *dev, volatile uint32_t *regs, size_t size);
 const char *baton_div_name(enum baton_div d);
+const char *baton_op_name(uint32_t op);
 
 /* ------------------------------------------------------------- ring */
 
@@ -141,6 +146,17 @@ typedef struct baton_shadow {
     uint64_t gaps;
     char     first_div[160];
     unsigned relax;       /* BRELAX_* */
+
+    /* the first divergence in full, for incident reports */
+    int            have_div;
+    baton_rec_t    div_rec;       /* the live build's record of that op */
+    enum baton_div div_kind;
+    uint32_t       div_off, div_live_off, div_want, div_got;
+    int32_t        div_status;    /* what the new build returned */
+
+    /* busy-waits: the longest one op asked for, new build and live build */
+    uint32_t wait_new_max, wait_live_max;
+    uint32_t wait_new_op;         /* BOP_* of the op with wait_new_max */
 } baton_shadow_t;
 
 enum {

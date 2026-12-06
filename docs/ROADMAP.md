@@ -71,7 +71,13 @@ drop root with `procmgr_ability()` instead, which is what secpol builds on.
    ops, watch window, budget, who may push, whether `--no-shadow` is allowed
    at all (a safety-critical path can forbid it).
 
-## Day 3 (Dec 6): Make failures explain themselves — TODO
+## Day 3 (Dec 6): Make failures explain themselves — DONE
+
+Done; see docs/DAILY-LOG.md. Changed from the plan: incidents live in
+`/var/baton/incidents/<id>/` (batond's root-only state directory), not
+`/data/baton/incidents`, and batond writes them, so drivers need no file
+system rights. Coverage is by operation and register value range, not by
+code path (Baton cannot see which branch of a build the traffic reached).
 
 1. **Flight recorder.** Every refused or rolled-back push saves the shadow
    ring, snapshot and divergence to `/data/baton/incidents/<id>/`.

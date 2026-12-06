@@ -221,3 +221,118 @@ control loop at 200 Hz. They describe Baton and the demo's software only.
 ### Tomorrow (Day 3)
 
 Flight recorder and `baton replay`, shadow coverage, incident report.
+
+## Dec 6, 2026: Day 3, make failures explain themselves
+
+Numbers are from QNX 8.0 (aarch64) in QEMU on the Mac, fully emulated (TCG),
+control loop at 200 Hz. They describe Baton and the demo's software only.
+
+### Built
+
+- **Flight recorder** (`lib/flight.c`, portable). The incoming build keeps
+  the snapshot it shadowed from and every op it replayed, up to the first
+  divergence. Bounded: every 1,024 ops it folds what it has into a
+  checkpoint (its shadow's exported state). Ops now carry the live build's
+  monotonic time (`t_us`) and the busy-wait they asked for (`wait_us`).
+- **Incidents.** On a refusal the build sends its recording to batond
+  (`BM_INCIDENT`); after a take-back rollback it sends it from a thread
+  when batond retires it; on commit it drops it. batond writes
+  `/var/baton/incidents/<id>/incident.txt`, `events.txt` and `recording.bin`
+  (drivers need no file system rights), keeps the newest 32, and waits up
+  to 3 s for a recording only when one will come. `baton push` prints the
+  incident id. `baton incidents` lists them.
+- **Replay.** `baton replay ID [--with BINARY]` runs the build itself as
+  `BINARY --replay DIR` (no device, no root). The recording format is
+  little-endian field by field with an FNV-1a trailer, so
+  `build/host/baton replay DIR [--with VERSION]` replays the target's file on
+  the Mac with host builds of the drivers. Replay also counts busy-waits.
+- **Engineering units.** `baton_driver_t` gained optional `regs`, `cmds` and
+  `write_as` tables; motor and imu describe theirs. A divergence now reads
+  "command 21.903 N; FORCE: live wrote 20 N, 2.0.1-bad wrote 2 N".
+- **Shadow coverage** (`lib/cover.c`, portable). Every shadow report carries
+  the operations and devctls seen and the range of each described register.
+  Policy keys `min-coverage` and `cover-range REG LO HI`, and
+  `baton push --cover REG=LO..HI` (stricter only). batond keeps shadowing
+  until coverage is met and refuses at the shadow timeout if it never is.
+  It also warns when a new build busy-waits longer than the watch budget.
+  The shipped policy now needs `/dev/motor0` traffic past +-2.5 N (the bad
+  build's clamp is at 2 N).
+- **Dashboard** (written by a subagent, checked here): a coverage strip in
+  Current upgrade, and an Incident report panel: what diverged in units, on
+  which op, pole angle at that moment (from plant telemetry, age from the
+  target clock), decision, ops replayed, replay command, timeline, earlier
+  incidents. Summary by Claude (Messages API from server.py) when
+  `ANTHROPIC_API_KEY` is set on the host, template otherwise. Screenshot:
+  [dashboard-incident.png](dashboard-incident.png).
+- Scenarios `replay` and `coverage`. Host tests: 149 checks (was 111):
+  recorder with checkpoints, encode/decode round trip, damaged and cut-short
+  files, replay reproducing the exact divergence and text, other builds
+  clean, slow build's waits, coverage counts and ranges, range parsing,
+  coverage policy parsing and merging.
+
+### Verification
+
+- `make test`: 149 checks, 0 failed. `make qnx ARCH=aarch64le` (`-Werror`):
+  clean.
+- `bad`: refused in shadow (write #305, #320, #418, #508 in four runs),
+  incident saved. `baton replay` on the target stops at the same op with the
+  same text; `--with motor-2.0.0` replays the same 306 ops clean. The same
+  `recording.bin` copied to the Mac gives the same result with
+  `build/host/baton replay` (exit 2), and clean with `--with 2.0.0`.
+- `slow`: batond warned before the watch ("2.0.2-slow busy-waits up to
+  2000 us in one write (2.0.0: 0 us); the watch budget is 500 us"), then
+  rolled back on a 2,004 us op. Its incident replays clean and shows the
+  2,000 us waits; that recording replayed from a checkpoint after 1,024 ops.
+- `crash`: rolled back, incident without a recording (shadow skipped).
+- `coverage`: refused after 4 s: "shadow saw FORCE from -20 to 2.61 N, needs
+  -25 to 25 N".
+- `unsigned`, `tampered`, `noshadow`, `intruder` refused; `audit` intact
+  (7,208 records), edited copy caught at line 3604, shortened copy caught.
+- **Chaos matrix: 17 of 17** (82 s). The first run was 16 of 17:
+  `out.shadow:kill` promoted correctly, then a 6,840 us op (emulator) missed
+  the 5,000 us budget with no standby left, so the push ended "failed" while
+  2.0.0 kept serving. Same cell passed on the rerun. That run also showed
+  batond waiting 3 s for a recording a promoted build never sends; fixed.
+- **Soak 100: 100 of 100 committed** in 228 s; clients held median 596 us,
+  p95 1,464 us, worst 2,968 us; 44,970 cycles, 462 late, 0 motor errors,
+  0 IMU errors, same pid. The headless browser was rendering the dashboard
+  during this run.
+- Hold-time A/B (same VM, soak 30, alternating builds): Day 2 binaries
+  median 580 / 456 us, today's 516 / 420 us. No regression; the VM is slower
+  than yesterday (Day 2 soak median 382 us).
+- One soak-30 run committed 29 of 30. Its incident (10) shows why: 1.0.0,
+  which never waits, took 5,772 us on one op against a 5,000 us budget, and
+  `baton replay 10` is clean with no waits. That points at an emulator
+  stall, and is the likely cause of Day 1's unexplained 98 of 100.
+- Pendulum upright throughout (plant: 0 falls); balance loop 0 I/O errors.
+
+### Known issues
+
+- **`good` is flaky on this VM right now.** With the default 500 us budget,
+  pushes of 2.0.0 rolled back on single ops of 514-956 us (and spikes to
+  5-7 ms) in about half of the later runs; the morning runs committed.
+  Day 2 binaries rolled back 5 of 6 under the same conditions, so it is not
+  today's code. The Mac was loaded (load average 8.7, `kernel_task` 66%,
+  QNX Software Center 39%, QEMU getting about 45% of a core). Nothing was
+  changed to hide it.
+- The pole angle in the incident report needs the page open when the
+  incident happens (no history before the page connected).
+- The Claude summary path is untested with a real key (a fake key got a 401
+  and fell back to the template, as designed).
+- Event text is capped at 120 characters; long coverage reasons were
+  shortened to fit.
+- Coverage cannot tell which code path a build changed; it bounds the
+  evidence, it does not prove a path was exercised.
+
+### Needs Rohit
+
+- Decide the `good` scenario's budget for the recorded demo on TCG: keep
+  500 us (honest, may roll back on a loaded Mac) or record with the Mac idle
+  / give `good` a looser `--budget-us` (e.g. 2000; `slow` sets its own 500).
+- Optional: set `ANTHROPIC_API_KEY` for the dashboard server to see the
+  Claude-written summary.
+
+### Tomorrow (Day 4)
+
+Staged rollout across two motors, dashboard design pass for 1920x1080,
+`make demo`.

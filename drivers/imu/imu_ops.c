@@ -109,6 +109,25 @@ static int imu_import(void *vs, baton_tlv_r *r, uint32_t from_abi)
     return rc < 0 ? -EINVAL : 0;
 }
 
+/* for coverage and incident reports, in SI units */
+#define IMU_SLOT_REGS(n, a, w, p, v) \
+    { IMU_SLOT(n) + IMU_S_ANGLE,  a, "rad",   1000000, 1 }, \
+    { IMU_SLOT(n) + IMU_S_ANGVEL, w, "rad/s", 1000000, 1 }, \
+    { IMU_SLOT(n) + IMU_S_POS,    p, "m",     1000000, 1 }, \
+    { IMU_SLOT(n) + IMU_S_VEL,    v, "m/s",   1000000, 1 }
+static const baton_reg_desc_t imu_regs[] = {
+    { IMU_REG_STATUS, "STATUS", "", 0, 0 },
+    { IMU_REG_CUR,    "CUR",    "", 0, 0 },
+    IMU_SLOT_REGS(0, "ANGLE0", "ANGVEL0", "POS0", "VEL0"),
+    IMU_SLOT_REGS(1, "ANGLE1", "ANGVEL1", "POS1", "VEL1"),
+    { 0, NULL, NULL, 0, 0 },
+};
+
+static const baton_cmd_desc_t imu_cmds[] = {
+    { DCMD_IMU_GET_INFO, "GET_INFO" },
+    { 0, NULL },
+};
+
 const baton_driver_t imu_driver = {
     .name = "imu",
     .version = "1.1.0",
@@ -120,4 +139,6 @@ const baton_driver_t imu_driver = {
     .devctl = imu_devctl,
     .export_state = imu_export,
     .import_state = imu_import,
+    .regs = imu_regs,
+    .cmds = imu_cmds,
 };

@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "cover.h"
 
 /* ------------------------------------------------------------ SHA-256 */
 
@@ -133,11 +134,15 @@ int baton_audit_verify(const char *buf, size_t len, baton_audit_check_t *c);
  *   watch-ms 5000
  *   budget-us 500
  *   run-as batondrv            # drivers must drop root to this user
+ *   min-coverage 0             # percent of the driver's operations shadow must see
+ *   cover-range FORCE -2 2     # shadow must see FORCE span at least -2..2 (its units);
+ *                              # repeat for more registers (up to 4)
  *
  *   [/dev/motor0]
  *   allow-no-shadow yes
  */
 #define BATON_POLICY_MAX 16
+#define BATON_POLICY_COVER 4
 
 typedef struct baton_rule {
     char     path[64];          /* "" = default */
@@ -149,13 +154,17 @@ typedef struct baton_rule {
     char     run_as[32];        /* "" = not enforced */
     uint32_t min_shadow_ops, min_watch_ms, max_budget_us;
     uint32_t shadow_ops, watch_ms, budget_us;
+    uint32_t min_coverage;      /* percent, 0 = off */
+    int      ncover;
+    baton_cover_need_t cover[BATON_POLICY_COVER];
 } baton_rule_t;
 
 enum {
     BPOL_SIG = 1u << 0, BPOL_NOSHADOW = 1u << 1, BPOL_RELAX = 1u << 2,
     BPOL_GROUP = 1u << 3, BPOL_MINOPS = 1u << 4, BPOL_MINWATCH = 1u << 5,
     BPOL_MAXBUDGET = 1u << 6, BPOL_OPS = 1u << 7, BPOL_WATCH = 1u << 8,
-    BPOL_BUDGET = 1u << 9, BPOL_RUNAS = 1u << 10,
+    BPOL_BUDGET = 1u << 9, BPOL_RUNAS = 1u << 10, BPOL_MINCOV = 1u << 11,
+    BPOL_COVER = 1u << 12,
 };
 
 typedef struct baton_policy {

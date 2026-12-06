@@ -119,15 +119,28 @@ const char *baton_div_name(enum baton_div d)
     return "?";
 }
 
-static void dev_diverge(baton_dev_t *dev, enum baton_div d, uint32_t off,
-                        uint32_t want, uint32_t got)
+const char *baton_op_name(uint32_t op)
+{
+    static const char *ops[] = { "?", "open", "close", "read", "write", "devctl" };
+    return op <= BOP_DEVCTL ? ops[op] : "?";
+}
+
+static void dev_diverge2(baton_dev_t *dev, enum baton_div d, uint32_t off,
+                         uint32_t live_off, uint32_t want, uint32_t got)
 {
     if (dev->div != BDIV_NONE)
         return;                         /* keep the first one */
     dev->div = d;
     dev->div_off = off;
+    dev->div_live_off = live_off;
     dev->div_want = want;
     dev->div_got = got;
+}
+
+static void dev_diverge(baton_dev_t *dev, enum baton_div d, uint32_t off,
+                        uint32_t want, uint32_t got)
+{
+    dev_diverge2(dev, d, off, off, want, got);
 }
 
 static void trace_add(baton_dev_t *dev, uint8_t kind, uint32_t off, uint32_t val)
@@ -196,7 +209,7 @@ void baton_wr32(baton_dev_t *dev, uint32_t off, uint32_t val)
         e->used = 1;
         dev->replay_wpos = (uint16_t)(i + 1);
         if (e->off != off || e->val != val)
-            dev_diverge(dev, BDIV_WRITE, off, e->off == off ? e->val : e->off, val);
+            dev_diverge2(dev, BDIV_WRITE, off, e->off, e->val, val);
         return;
     }
     case BDEV_DETACHED:
@@ -217,8 +230,16 @@ static void busy_wait_us(uint32_t us)
 
 void baton_delay_us(baton_dev_t *dev, uint32_t us)
 {
+    if (dev->mode == BDEV_REPLAY) {
+        /* not waited, but counted: a build that busy-waits longer than the
+         * watch budget allows shows up in shadow and in replay */
+        dev->wait_us += us;
+        return;
+    }
     if (dev->mode != BDEV_LIVE)
         return;
+    if (dev->trace)
+        dev->trace->wait_us += us;
     if (dev->delay)
         dev->delay(us);
     else
@@ -610,13 +631,28 @@ static enum baton_div shadow_finish(baton_shadow_t *sh, const baton_rec_t *rec,
         }
     }
 
+    if (dev->wait_us > sh->wait_new_max) {
+        sh->wait_new_max = dev->wait_us;
+        sh->wait_new_op = rec->op;
+    }
+    if (rec->wait_us > sh->wait_live_max)
+        sh->wait_live_max = rec->wait_us;
+
     if (d != BDIV_NONE) {
         sh->diverged++;
+        if (!sh->have_div) {
+            sh->have_div = 1;
+            sh->div_kind = d;
+            sh->div_off = dev->div_off;
+            sh->div_live_off = dev->div_live_off;
+            sh->div_want = dev->div_want;
+            sh->div_got = dev->div_got;
+            sh->div_status = status;
+        }
         if (!sh->first_div[0]) {
-            static const char *ops[] = { "?", "open", "close", "read", "write", "devctl" };
             snprintf(sh->first_div, sizeof sh->first_div,
                      "%s #%llu: %s (reg 0x%02x: live 0x%x, new 0x%x)",
-                     rec->op <= BOP_DEVCTL ? ops[rec->op] : "?",
+                     baton_op_name(rec->op),
                      (unsigned long long)rec->seq, baton_div_name(d),
                      dev->div_off, dev->div_want, dev->div_got);
         }
@@ -625,7 +661,7 @@ static enum baton_div shadow_finish(baton_shadow_t *sh, const baton_rec_t *rec,
     return d;
 }
 
-enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec_in)
+static enum baton_div shadow_step1(baton_shadow_t *sh, const baton_rec_t *rec_in)
 {
     /* The replayer marks mmio events as used, so work on a copy. */
     baton_rec_t rec = *rec_in;
@@ -645,6 +681,7 @@ enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec_in)
     dev->replay = &rec;
     dev->replay_wpos = 0;
     dev->div = BDIV_NONE;
+    dev->wait_us = 0;
     for (uint16_t i = 0; i < rec.nmmio; i++)
         rec.mmio[i].used = 0;
 
@@ -701,6 +738,15 @@ enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec_in)
         sh->skipped++;
         return BDIV_NONE;
     }
+}
+
+enum baton_div baton_shadow_step(baton_shadow_t *sh, const baton_rec_t *rec)
+{
+    int had = sh->have_div;
+    enum baton_div d = shadow_step1(sh, rec);
+    if (!had && sh->have_div)
+        sh->div_rec = *rec;             /* the live build's record of the op */
+    return d;
 }
 
 /* Everything the shadow rebuilt from the live build's traffic, in the same

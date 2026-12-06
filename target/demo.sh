@@ -38,4 +38,5 @@ sleep 1
 echo
 echo "pendulum is balancing. try:  $D/scenario.sh good | bad | slow | crash | soak"
 echo "trust:                       $D/scenario.sh unsigned | tampered | noshadow | intruder | audit"
+echo "incidents:                   $D/scenario.sh replay | coverage;  $D/baton incidents"
 [ -n "$F" ] && echo "fault injection is on: $D/chaos.sh"

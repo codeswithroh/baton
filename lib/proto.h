@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 #include "baton/baton.h"
+#include "cover.h"
 
 #define BATOND_NAME "batond"
 
@@ -45,6 +46,8 @@ enum bm_type {
     BM_AUDIT,               /* bm_hdr_t; reply bm_audit_reply_t */
     /* driver -> batond */
     BM_VIOLATION,           /* bm_violation_t; reply bm_status_reply_t */
+    /* incoming driver -> batond, after a refusal or a rollback */
+    BM_INCIDENT,            /* bm_incident_t + flight recording; reply bm_status_reply_t */
     BM_LAST
 };
 
@@ -81,6 +84,9 @@ typedef struct bm_shadow_report {
     uint32_t overflow;
     uint64_t replayed, diverged, skipped, gaps;
     char     first_div[160];
+    /* the longest busy-wait one op asked for, new build and live build */
+    uint32_t wait_new_us, wait_live_us, wait_new_op;
+    baton_cover_t cover;        /* what the replayed traffic exercised */
 } bm_shadow_report_t;
 
 /* PROMOTE: the running build died while we shadowed it; become the owner
@@ -114,6 +120,27 @@ typedef struct bm_violation {
     uint32_t us;                /* the slowest op since the last report */
     uint32_t count;             /* misses since the last report */
 } bm_violation_t;
+
+/* The new build's flight recording and its explanation of the first
+ * divergence, sent once batond has refused it or rolled it back. batond
+ * writes the incident; drivers need no file system rights for it. */
+enum { INC_REFUSED = 1, INC_ROLLED_BACK };
+
+typedef struct bm_incident {
+    bm_hdr_t hdr;               /* len: bytes of recording that follow */
+    uint32_t push_id;
+    uint32_t why;               /* INC_* */
+    uint32_t nrec;              /* ops in the recording */
+    uint64_t replayed;
+    uint32_t wait_new_us, wait_live_us, wait_new_op;
+    /* the first divergence (have == 0: none) */
+    uint32_t have, has_values, has_input;
+    uint64_t seq;
+    uint64_t t_us;              /* when the live build ran that op */
+    double   live, nev, input;
+    char     op[12], reg[12], unit[8];
+    char     text[200];
+} bm_incident_t;
 
 typedef struct bm_cutover {
     bm_hdr_t  hdr;
@@ -191,6 +218,7 @@ typedef struct bm_push {
     uint32_t budget_us;
     uint32_t max_violations;
     char     fault[BATON_MAX_NAME];     /* chaos tests: fault spec, or "" */
+    char     cover[64];         /* "REG=LO..HI": shadow must see at least this, or "" */
 } bm_push_t;
 
 typedef struct bm_note {

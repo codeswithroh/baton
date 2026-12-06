@@ -4,8 +4,13 @@
  *   baton ls
  *   baton push PATH BINARY [--shadow-ops N] [--shadow-ms N] [--watch-ms N]
  *                          [--budget-us N] [--max-misses N]
- *                          [--no-shadow] [--relax-output]
+ *                          [--no-shadow] [--relax-output] [--cover REG=LO..HI]
  *   baton log                       follow every event
+ *   baton incidents                 refused and rolled-back pushes, newest last
+ *   baton replay ID [--with BIN]    run the pushed build (or BIN) against the
+ *                                   incident's flight recording; reproduces
+ *                                   the divergence offline (exit 0 clean,
+ *                                   2 diverged)
  *   baton note KIND TEXT            add a line to the audit log (scripts)
  *   baton audit verify [FILE]       walk the hash-chained audit log and
  *                                   compare its end with batond's head
@@ -128,6 +133,7 @@ static int cmd_push(int coid, int argc, char **argv)
         else if (!strcmp(a, "--budget-us") && v)    { m.budget_us = (uint32_t)atoi(v); i++; }
         else if (!strcmp(a, "--max-misses") && v)   { m.max_violations = (uint32_t)atoi(v); i++; }
         else if (!strcmp(a, "--fault") && v)        { strlcpy(m.fault, v, sizeof m.fault); i++; }
+        else if (!strcmp(a, "--cover") && v)        { strlcpy(m.cover, v, sizeof m.cover); i++; }
         else {
             fprintf(stderr, "baton push: unknown option %s\n", a);
             return 4;
@@ -186,12 +192,42 @@ static int cmd_audit(int argc, char **argv)
     return 0;
 }
 
+/* Replay needs the driver's own code, so run the build itself with
+ * --replay: the one that was pushed, or another (a fix) with --with. It
+ * maps no device and needs no root. */
+static int cmd_replay(int argc, char **argv)
+{
+    if (argc < 1) {
+        fprintf(stderr, "usage: baton replay ID|DIR [--with BINARY]\n");
+        return 4;
+    }
+    char dir[BATON_MAX_PATH], bin[BATON_MAX_PATH] = "";
+    baton_incident_path(argv[0], dir, sizeof dir);
+    if (argc >= 3 && !strcmp(argv[1], "--with"))
+        strlcpy(bin, argv[2], sizeof bin);
+    else if (baton_incident_field(dir, "binary", bin, sizeof bin)) {
+        fprintf(stderr, "baton replay: %s/incident.txt: no binary recorded\n", dir);
+        return 4;
+    }
+    if (access(bin, X_OK)) {
+        fprintf(stderr, "baton replay: %s: %s (name another build with --with)\n", bin, strerror(errno));
+        return 4;
+    }
+    printf("incident   %s\n", dir);
+    fflush(stdout);
+    char *args[] = { bin, "--replay", dir, NULL };
+    execv(bin, args);
+    fprintf(stderr, "baton replay: %s: %s\n", bin, strerror(errno));
+    return 4;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr, "usage: baton ls | push PATH BINARY [options] | log | note KIND TEXT\n"
                         "             | audit verify [FILE] | keygen DIR NAME | sign KEYFILE BINARY...\n"
-                        "             | verify [-k DIR] BINARY... | policy check [FILE]\n");
+                        "             | verify [-k DIR] BINARY... | policy check [FILE]\n"
+                        "             | incidents [DIR] | replay ID [--with BINARY]\n");
         return 4;
     }
     int off = baton_offline(argc, argv);
@@ -199,6 +235,8 @@ int main(int argc, char **argv)
         return off;
     if (!strcmp(argv[1], "audit"))
         return cmd_audit(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "replay"))
+        return cmd_replay(argc - 2, argv + 2);
     int coid = connect_batond();
     if (!strcmp(argv[1], "ls"))
         return cmd_ls(coid);

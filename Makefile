@@ -24,22 +24,23 @@ HOST_MOTORS := $(foreach v,1 2 3 4,$(HOSTOUT)/motor_v$(v).o)
 $(HOSTOUT):
 	mkdir -p $@
 
-$(HOSTOUT)/motor_v%.o: drivers/motor/motor_ops.c drivers/motor/motor.h include/baton/baton.h | $(HOSTOUT)
+$(HOSTOUT)/motor_v%.o: drivers/motor/motor_ops.c drivers/motor/motor.h include/baton/baton.h include/baton/dcmd.h | $(HOSTOUT)
 	$(HOST_CC) $(HOST_CFLAGS) -DMOTOR_VARIANT=$* -Dmotor_driver=motor_driver_v$* -c $< -o $@
 
 # OpenSSL 3 for the Ed25519 half of lib/trust (Homebrew on macOS, the
 # system's libcrypto on Linux)
 OPENSSL_PREFIX ?= $(shell brew --prefix openssl@3 2>/dev/null)
 HOST_SSL := $(if $(OPENSSL_PREFIX),-I$(OPENSSL_PREFIX)/include -L$(OPENSSL_PREFIX)/lib) -lcrypto
-TRUST_SRC := lib/trust.c lib/trust_ossl.c
-TRUST_HDR := lib/trust.h
+TRUST_SRC := lib/trust.c lib/trust_ossl.c lib/cover.c
+TRUST_HDR := lib/trust.h lib/cover.h
 
-$(HOSTOUT)/test_baton: test/test_main.c test/test_trust.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) lib/core.h drivers/imu/imu.h $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
-	$(HOST_CC) $(HOST_CFLAGS) test/test_main.c test/test_trust.c lib/core.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) $(TRUST_SRC) $(HOST_SSL) -lm -o $@
+$(HOSTOUT)/test_baton: test/test_main.c test/test_trust.c lib/core.c lib/flight.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) lib/core.h lib/flight.h drivers/imu/imu.h include/baton/baton.h $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
+	$(HOST_CC) $(HOST_CFLAGS) test/test_main.c test/test_trust.c lib/core.c lib/flight.c drivers/imu/imu_ops.c sim/model.c $(HOST_MOTORS) $(TRUST_SRC) $(HOST_SSL) -lm -o $@
 
 # keygen / sign / verify / audit verify / policy check on the Mac
-$(HOSTOUT)/baton: cli/host_main.c cli/offline.c cli/offline.h $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
-	$(HOST_CC) $(HOST_CFLAGS) cli/host_main.c cli/offline.c $(TRUST_SRC) $(HOST_SSL) -o $@
+# replay on the Mac: links host builds of the drivers
+$(HOSTOUT)/baton: cli/host_main.c cli/offline.c cli/offline.h lib/core.c lib/flight.c lib/flight.h drivers/imu/imu_ops.c $(HOST_MOTORS) $(TRUST_SRC) $(TRUST_HDR) | $(HOSTOUT)
+	$(HOST_CC) $(HOST_CFLAGS) cli/host_main.c cli/offline.c lib/core.c lib/flight.c drivers/imu/imu_ops.c $(HOST_MOTORS) $(TRUST_SRC) $(HOST_SSL) -o $@
 
 .PHONY: test host-tools
 test: $(HOSTOUT)/test_baton $(HOSTOUT)/baton
@@ -52,8 +53,8 @@ host-tools: $(HOSTOUT)/baton
 QCC    ?= qcc
 QFLAGS := -Vgcc_nto$(ARCH) $(CFLAGS_COMMON)
 
-LIB_SRC := lib/core.c lib/qnx_resmgr.c
-LIB_HDR := include/baton/baton.h include/baton/dcmd.h lib/core.h lib/proto.h
+LIB_SRC := lib/core.c lib/qnx_resmgr.c lib/flight.c lib/cover.c
+LIB_HDR := include/baton/baton.h include/baton/dcmd.h lib/core.h lib/proto.h lib/flight.h lib/cover.h
 
 QNX_BINS := $(OUT)/motor-1.0.0 $(OUT)/motor-2.0.0 $(OUT)/motor-2.0.1-bad \
             $(OUT)/motor-2.0.2-slow $(OUT)/motor-2.0.3-crash \
@@ -68,7 +69,9 @@ $(OUT):
 $(OUT)/libbaton.a: $(LIB_SRC) $(LIB_HDR) | $(OUT)
 	$(QCC) $(QFLAGS) -c lib/core.c -o $(OUT)/core.o
 	$(QCC) $(QFLAGS) -c lib/qnx_resmgr.c -o $(OUT)/qnx_resmgr.o
-	$(QCC) -Vgcc_nto$(ARCH) -A $@ $(OUT)/core.o $(OUT)/qnx_resmgr.o
+	$(QCC) $(QFLAGS) -c lib/flight.c -o $(OUT)/flight.o
+	$(QCC) $(QFLAGS) -c lib/cover.c -o $(OUT)/cover.o
+	$(QCC) -Vgcc_nto$(ARCH) -A $@ $(OUT)/core.o $(OUT)/qnx_resmgr.o $(OUT)/flight.o $(OUT)/cover.o
 
 # drivers drop root (libbaton --user) and keep only the abilities they need
 motor_variant = $(if $(findstring crash,$(1)),5,$(if $(findstring slow,$(1)),4,$(if $(findstring bad,$(1)),3,$(if $(findstring 2.0.0,$(1)),2,1))))

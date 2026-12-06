@@ -123,7 +123,14 @@ dashboard destination:
 /data/baton/scenario.sh slow      # rolled back on a budget miss
 /data/baton/scenario.sh crash     # standby resumes after a crash
 /data/baton/scenario.sh soak 20   # twenty upgrades in a row
+/data/baton/scenario.sh replay    # replay the newest incident offline
+/data/baton/scenario.sh coverage  # refused: shadow never saw +-25 N
 ```
+
+Refused and rolled-back pushes leave incidents: `baton incidents` lists them,
+`baton replay ID [--with BINARY]` replays one. To replay on the Mac, copy the
+incident directory over and run `build/host/baton replay DIR [--with VERSION]`
+(`make host-tools` builds it with host builds of the demo drivers).
 
 `baton ls` shows who owns each path. `baton log` follows every event.
 `slog2info -b batond` shows the audit trail.

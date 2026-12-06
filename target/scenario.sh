@@ -17,6 +17,12 @@
 #   audit     verify the audit chain; then show that an edited
 #             copy and a shortened copy are both caught
 #
+# Failures explain themselves:
+#   replay    replay the newest divergence incident with the build that was pushed
+#             (same divergence, offline), then with 2.0.0 (clean)
+#   coverage  push 2.0.0 asking shadow to see forces of +-25 N; the motor's
+#             limit is 20 N, so it never does                   refused
+#
 # SPDX-License-Identifier: Apache-2.0
 
 D=$(cd "$(dirname "$0")" && pwd)
@@ -73,6 +79,20 @@ soak)
     rm -f "$log" "$log.one"
     [ "$ok" = "$n" ]
     ;;
+replay)
+    # the newest incident with a divergence (a refusal in shadow)
+    id=$(for i in $(ls /var/baton/incidents 2>/dev/null | sort -rn); do
+        grep -q '^op: ' /var/baton/incidents/$i/incident.txt 2>/dev/null && { echo $i; break; }
+    done)
+    [ -n "$id" ] || { echo "no incident with a divergence yet: run 'bad' first"; exit 1; }
+    "$B" replay "$id"
+    echo
+    echo "the same recording, replayed with 2.0.0:"
+    "$B" replay "$id" --with "$D/motor-2.0.0"
+    ;;
+coverage)
+    "$B" push $P "$D/motor-2.0.0" --cover FORCE=-25..25 --shadow-ops 300 --shadow-ms 4000
+    ;;
 unsigned)
     t=/tmp/baton-unsigned; rm -rf $t; mkdir -p $t
     cp "$D/motor-2.0.0" $t/motor-2.0.0            # the binary without its .sig
@@ -108,6 +128,7 @@ audit)
     ;;
 *)
     echo "usage: $0 good | bad | slow | crash | soak [N] | unsigned | tampered | noshadow | intruder | audit"
+    echo "          | replay | coverage"
     exit 1
     ;;
 esac

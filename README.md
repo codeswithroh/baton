@@ -112,6 +112,8 @@ late cycles.
 | `noshadow` | `--no-shadow` on `/dev/imu0` | **refused** by the policy for that path |
 | `intruder` | a push by `qnxuser`, not in group `baton` | **refused** |
 | `audit` | walks the audit chain, then an edited and a shortened copy | intact; both copies reported broken |
+| `replay` | the newest incident, replayed with the build that was pushed, then with 2.0.0 | same divergence, offline; 2.0.0 clean |
+| `coverage` | 2.0.0 with `--cover FORCE=-25..25` (the motor's limit is 20 N) | **refused**: shadow never saw forces that large |
 
 ## Trust
 
@@ -138,6 +140,44 @@ A build has to pass four checks before it gets near the device.
    one. `baton audit verify` walks the chain and compares its end with the
    head batond holds in memory, so an edit, an insert, a deletion or a cut
    end is reported with the line. slog2 keeps each record's hash too.
+
+## When an upgrade fails
+
+A refused or rolled-back push explains itself.
+
+1. **Flight recorder.** While a new build shadows, it keeps the snapshot it
+   started from and every op it replayed (bounded: every 1,024 ops it folds
+   what it has into a checkpoint of its own state). When batond refuses or
+   rolls it back, the build sends the recording to batond, which saves an
+   incident in `/var/baton/incidents/<id>/`: `incident.txt`, the push's
+   timeline and `recording.bin`. Drivers need no file system rights for it.
+2. **Replay.** `baton replay 12` runs the pushed build against the recording
+   (`BINARY --replay DIR`: no device, no root) and stops at the same op with
+   the same divergence. `--with motor-2.0.0` replays a fix against the same
+   traffic. The recording is the same bytes on every host, so
+   `build/host/baton replay DIR` does it on a Mac with host builds of the
+   driver. Replay also counts busy-waits, so it shows why 2.0.2-slow missed
+   its budget: 2,000 us of waiting in every write.
+3. **Engineering units.** A driver can describe its registers and devctls
+   (`regs`, `cmds`, `write_as` in `baton_driver_t`). Divergences then read
+   "command 21.903 N; FORCE: live wrote 20 N, 2.0.1-bad wrote 2 N", not
+   "reg 0x04: live 0x4e20, new 0x7d0".
+4. **Shadow coverage.** Shadow is only as good as the traffic it sees. Each
+   report says which operations and devctls the traffic exercised and the
+   range each described register was written with or read as. The policy
+   (`cover-range FORCE -2 2`, `min-coverage 50`) or a push
+   (`--cover FORCE=-25..25`) can require more: batond keeps shadowing until
+   the traffic gets there, and refuses the build if it never does ("shadow
+   saw FORCE from -20 to 2.64 N, needs -25 to 25 N"). It also warns when a
+   new build busy-waits longer than the watch budget, before the watch.
+5. **Incident report.** The dashboard turns the newest incident into one
+   screen: what diverged in engineering units, on which op, the pendulum's
+   angle at that moment, the decision, the timeline and a short summary.
+   With `ANTHROPIC_API_KEY` set on the host, Claude writes the summary from
+   the incident's fields; otherwise a template does. `baton incidents` lists
+   them on the target.
+
+![Incident report](docs/dashboard-incident.png)
 
 ## Proven against faults
 
@@ -234,6 +274,12 @@ control loop. None of it measures QNX itself or compares it with another OS.
   run as root.
 - The private signing key for the demo lives in `build/keys/` on the build
   host. A real deployment keeps it off the build machine.
+- Coverage counts operations and register value ranges, not code paths:
+  it cannot tell which branch of a new build the traffic reached.
+- An incident is written only for a build that started. Pushes refused
+  before that (signature, policy) are in the audit log instead. A build
+  pushed with `--no-shadow` leaves an incident without a recording.
+- Incidents live in `/var/baton/incidents` (root only); the newest 32 are kept.
 - If the process a client's connection lives in is killed outright (not
   upgraded), that client must reopen the device, as after any driver crash.
 

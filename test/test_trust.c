@@ -220,6 +220,41 @@ static void test_policy(void)
     baton_policy_for(&p, "/dev/x", &m);
     CHECK(m.require_signature && !strcmp(m.push_group, "baton") && !m.allow_no_shadow,
           "built-in defaults are strict");
+
+    /* shadow coverage: ranges replace the default's per path, and parse
+     * mistakes are refused like any other */
+    baton_policy_defaults(&p);
+    const char *cov =
+        "cover-range FORCE -1 1\n"
+        "cover-range TEMP 0 80\n"
+        "min-coverage 10\n"
+        "[/dev/motor0]\n"
+        "cover-range FORCE -2.5..2.5\n"
+        "[/dev/imu0]\n"
+        "min-coverage 0\n";
+    CHECK(baton_policy_parse(&p, cov, err, sizeof err) == 0, "coverage policy: %s", err);
+    baton_policy_for(&p, "/dev/motor0", &m);
+    baton_policy_for(&p, "/dev/imu0", &i);
+    baton_policy_for(&p, "/dev/other", &other);
+    CHECK(m.ncover == 1 && !strcmp(m.cover[0].reg, "FORCE") && m.cover[0].lo == -2.5 &&
+          m.cover[0].hi == 2.5 && m.min_coverage == 10, "motor0 coverage rule");
+    CHECK(i.ncover == 2 && i.min_coverage == 0 && other.ncover == 2 && other.min_coverage == 10 &&
+          !strcmp(other.cover[1].reg, "TEMP"), "default coverage rule");
+    char d[400];
+    CHECK(baton_policy_describe(&m, d, sizeof d) > 0 && strstr(d, "coverage >= 10%") &&
+          strstr(d, "shadow must see FORCE -2.5..2.5"), "describe: %s", d);
+    static const struct { const char *txt, *want; } badcov[] = {
+        { "cover-range FORCE 2 1\n", "cover-range is REGISTER LOW HIGH" },
+        { "cover-range FORCE\n", "cover-range is REGISTER LOW HIGH" },
+        { "min-coverage 101\n", "percentage" },
+        { "cover-range A 0 1\ncover-range B 0 1\ncover-range C 0 1\ncover-range D 0 1\n"
+          "cover-range E 0 1\n", "at most 4" },
+    };
+    for (size_t k = 0; k < sizeof badcov / sizeof badcov[0]; k++) {
+        baton_policy_defaults(&p);
+        int rc = baton_policy_parse(&p, badcov[k].txt, err, sizeof err);
+        CHECK(rc == -EINVAL && strstr(err, badcov[k].want), "bad coverage policy %zu: %s", k, err);
+    }
 }
 
 static void write_bytes(const char *path, const char *s, size_t n)

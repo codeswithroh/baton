@@ -162,6 +162,45 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
 .mc.fail .v { color: var(--bad); }
 @keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
+/* ---------- shadow coverage (inside Current upgrade) */
+.cov { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: none; }
+.cov .top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.cov .top b { font: 500 16px var(--mono); }
+.cov .top b.bad { color: var(--bad); }
+.cov .top .tag { margin-left: auto; font: 500 11px var(--mono); color: var(--faint); }
+.cov .ops { font: 11px/1.5 var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+.cov .ops b { color: var(--dim); font-weight: 500; }
+.rng { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 10px; font: 11px var(--mono); }
+.rng .rn { color: var(--text); font-weight: 500; }
+.rng .rn span { color: var(--faint); font-weight: 400; margin-left: 4px; }
+.rng .rv { color: var(--dim); white-space: nowrap; }
+.axis { height: 12px; position: relative; background: var(--surface-2); border-radius: 2px; }
+.axis::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--border-strong); }
+.axis .seen { position: absolute; top: 3px; bottom: 3px; background: var(--dim); border-radius: 1px; }
+.axis .need { position: absolute; top: 0; bottom: 0; border: 1px dashed var(--faint); border-radius: 2px; }
+.axis .need.bad { border-color: var(--bad); }
+.cov .why { margin-top: 10px; font: 12px/1.5 var(--mono); color: var(--bad); overflow-wrap: anywhere; }
+
+/* ---------- incident report */
+.ihead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.imeta { font: 12px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+.headline { font: 500 24px/1.35 var(--sans); letter-spacing: -.01em; margin: 14px 0 18px; max-width: 70ch; overflow-wrap: anywhere; }
+.readouts.r5 { grid-template-columns: repeat(5, minmax(0, 1fr)); border-bottom: 1px solid var(--border); }
+.readouts.r5 .ro:last-child { border-right: 0; }
+.ro .v.mid { font-size: 18px; overflow-wrap: anywhere; }
+.ro .v.bad { color: var(--bad); }
+.ro .v.cmd { font-size: 14px; user-select: all; overflow-wrap: anywhere; margin-top: 8px; }
+.ro .sub { font: 11px/1.45 var(--mono); color: var(--faint); margin-top: 4px; overflow-wrap: anywhere; }
+.ibody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 24px; padding: 16px 0 18px; }
+.isum p { margin: 6px 0 0; font: 14px/1.6 var(--sans); color: var(--text); max-width: 80ch; }
+.isum p.wait { color: var(--faint); }
+.ilist { display: grid; gap: 6px; align-content: start; }
+.ilist button { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 10px; text-align: left; padding: 6px 10px; font: 11px var(--mono); color: var(--dim); background: var(--bg); border-color: var(--border); }
+.ilist button[aria-current="true"] { border-color: var(--dim); color: var(--text); }
+.ilist button .o { color: var(--bad); letter-spacing: .06em; }
+.ilist button .w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log.ilog { max-height: 260px; }
+
 /* ---------- log */
 .log { max-height: 340px; overflow: auto; font: 12px/1.6 var(--mono); margin: 0 -20px -18px; border-top: 1px solid var(--border); }
 .log > div { display: grid; grid-template-columns: 84px 92px minmax(0, 1fr); gap: 12px; padding: 6px 20px; border-bottom: 1px solid #1d1d20; }
@@ -179,6 +218,7 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (max-width: 640px) {
   .readouts { grid-template-columns: 1fr 1fr; } .actions { flex-direction: row; grid-column: 1 / -1; }
+  .readouts.r5 { grid-template-columns: 1fr 1fr; } .ibody { grid-template-columns: 1fr; } .headline { font-size: 20px; }
   .stats { grid-template-columns: 1fr 1fr; } .attr, .trust { grid-template-columns: 1fr; } .legend { grid-template-columns: 1fr 1fr; }
   .hero-num .n { font-size: 48px; } .log > div { grid-template-columns: 64px minmax(0, 1fr); } .log .k { display: none; }
 }
@@ -250,6 +290,12 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
         <div class="segs" id="holdbar"></div>
         <div class="legend" id="holdleg"></div>
       </div>
+      <div class="cov" id="cov">
+        <div class="top"><span class="label">Shadow coverage</span><b id="cov-n">—</b><span class="tag" id="cov-push"></span></div>
+        <div class="ops" id="cov-ops"></div>
+        <div id="cov-rng"></div>
+        <div class="why" id="cov-why"></div>
+      </div>
     </section>
 
     <section class="panel" aria-label="Drivers">
@@ -257,6 +303,25 @@ button:focus-visible, .navlink:focus-visible { outline: 2px solid var(--signal);
       <div class="drv" id="drivers"><div class="empty">Waiting for batond…</div></div>
     </section>
   </div>
+
+  <section class="panel wide" id="incident" style="display:none" aria-label="Incident report">
+    <div class="ph"><h2>Incident report</h2><span class="tag" id="i-id"></span></div>
+    <div class="ihead"><span class="stamp bad" id="i-stamp"></span><span class="imeta" id="i-meta"></span></div>
+    <div class="headline" id="i-head"></div>
+    <div class="readouts r5">
+      <div class="ro"><div class="label">On which op</div><div class="v mid" id="i-op">—</div><div class="sub" id="i-op-sub"></div></div>
+      <div class="ro"><div class="label">Pole angle then</div><div class="v mid" id="i-ang">—</div><div class="sub" id="i-ang-sub"></div></div>
+      <div class="ro"><div class="label">Decision</div><div class="v mid bad" id="i-dec"></div><div class="sub" id="i-dec-sub"></div></div>
+      <div class="ro"><div class="label">Ops replayed</div><div class="v mid" id="i-ops">—</div><div class="sub" id="i-ops-sub"></div></div>
+      <div class="ro"><div class="label">Replay command</div><div class="v cmd" id="i-cmd">—</div><div class="sub" id="i-cmd-sub"></div></div>
+    </div>
+    <div class="ibody">
+      <div class="isum"><div class="label" id="i-by">Summary</div><p id="i-sum"></p></div>
+      <div class="ilist" id="i-list-box"><div class="label">Earlier incidents</div><div class="ilist" id="i-list"></div></div>
+    </div>
+    <div class="label">This push, oldest first</div>
+    <div class="log ilog" id="i-log" style="margin-top:8px"></div>
+  </section>
 
   <section class="panel wide" aria-label="Trust">
     <div class="ph"><h2>Trust</h2><span class="tag">checked before a build ever starts</span></div>
@@ -560,6 +625,7 @@ function onTrustEvent(e) {
 function onEvent(e) {
   if (e.kind === "chaos") onChaos(e.text);
   onTrustEvent(e);
+  keepPushEvent(e);
   const t = now();
   if (e.kind === "spawn") { endPush(t); pushOpen = { id: e.push, t0: t }; }
   else if (e.kind === "commit" || e.kind === "refused" ||
@@ -582,7 +648,7 @@ function onEvent(e) {
   const v = $("verdict");
   if (e.push) $("pushid").textContent = `push #${e.push}`;
   switch (e.kind) {
-    case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; setStamp("SPAWN", "now"); v.textContent = e.text; break;
+    case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; setStamp("SPAWN", "now"); v.textContent = e.text; covPending(e.push); break;
     case "shadow": setStep("shadow"); setStamp("SHADOW", "now"); v.textContent = e.text; break;
     case "cutover": { const w = e.text.startsWith("watching"); setStep(w ? "watch" : "cutover"); setStamp(w ? "WATCH" : "HANDOFF", "now"); v.textContent = e.text; break; }
     case "budget": setStep("watch", "warn"); setStamp("BUDGET", "warn"); v.textContent = e.text; break;
@@ -633,6 +699,9 @@ function onBalance(b) {
 
 function onPlant(p) {
   pose = p;
+  const t = now();
+  plantHist.push([t, p.th]);
+  while (plantHist.length && plantHist[0][0] < t - 10000) plantHist.shift();
   const pct = Math.max(-50, Math.min(50, p.f / 20 * 50));
   const bar = $("fbar");
   bar.style.left = (pct < 0 ? 50 + pct : 50) + "%";
@@ -642,6 +711,191 @@ function onPlant(p) {
   $("cart").innerHTML = `${p.x.toFixed(3)}<small>m</small>`;
 }
 
+/* ---------------------------------------------------- shadow coverage */
+function parseNeed(s) {
+  const m = (s || "").match(/^(\S+)\s+(-?[\d.]+)\s*\.\.\s*(-?[\d.]+)\s*(\S*)$/);
+  return m ? { reg: m[1], lo: +m[2], hi: +m[3], unit: m[4] } : null;
+}
+function onCoverage(c) {
+  $("cov").style.display = "block";
+  $("cov-push").textContent = `push #${c.push} · ${c.to}`;
+  const n = $("cov-n");
+  n.textContent = `${c.seen} of ${c.declared} ops`;
+  n.className = c.ok ? "" : "bad";
+  const ops = $("cov-ops");
+  ops.innerHTML = "<b>Seen</b> <span></span>";
+  ops.lastChild.textContent = c.ops || "none";
+  if (c.missing) {
+    ops.append(document.createElement("br"));
+    const b = document.createElement("b"); b.textContent = "Not seen"; ops.append(b, " " + c.missing);
+  }
+  const need = parseNeed(c.need);
+  const box = $("cov-rng");
+  box.innerHTML = "";
+  for (const r of c.ranges || []) {
+    const nd = need && need.reg === r.reg ? need : null;
+    const span = Math.max(Math.abs(r.lo), Math.abs(r.hi), nd ? Math.max(Math.abs(nd.lo), Math.abs(nd.hi)) : 0, 1e-9) * 1.1;
+    const pos = (v) => (50 + v / span * 50).toFixed(2) + "%";
+    const row = document.createElement("div");
+    row.className = "rng";
+    row.innerHTML = `<span class="rn"><span></span></span><div class="axis"><i class="seen"></i></div><span class="rv"></span>`;
+    row.firstChild.prepend(r.reg);
+    row.firstChild.lastChild.textContent = r.kind === "r" ? "read" : "written";
+    const seen = row.children[1].firstChild;
+    seen.style.left = pos(r.lo);
+    seen.style.width = `calc(${pos(r.hi)} - ${pos(r.lo)})`;
+    seen.style.minWidth = "2px";
+    let label = `${(+r.lo).toFixed(2)} … ${(+r.hi).toFixed(2)} ${r.unit} · ${fmt.format(r.n)} seen`;
+    if (nd) {
+      const m = document.createElement("i");
+      m.className = "need" + (c.ok ? "" : " bad");
+      m.style.left = pos(nd.lo);
+      m.style.width = `calc(${pos(nd.hi)} - ${pos(nd.lo)})`;
+      row.children[1].append(m);
+      label += ` · need ${nd.lo} … ${nd.hi} ${nd.unit}`;
+    }
+    row.children[1].title = label;
+    row.lastChild.textContent = label;
+    box.append(row);
+  }
+  $("cov-why").textContent = !c.ok && c.why ? c.why : "";
+}
+
+function covPending(push) {
+  if ($("cov").style.display !== "block") return;
+  $("cov-push").textContent = `push #${push}`;
+  $("cov-n").textContent = "shadow running";
+  $("cov-n").className = "";
+  for (const id of ["cov-ops", "cov-rng", "cov-why"]) $(id).textContent = "";
+}
+
+/* ---------------------------------------------------- incident report */
+const plantHist = [];                 // [arrival ms, th rad], ~10 s
+const pushEvents = new Map();         // push id -> [{t, kind, text}]
+const incidents = new Map();          // id -> {d, ang, angNote}
+const summaries = new Map();          // id -> {by, text}
+let shownIncident = null;
+
+function keepPushEvent(e) {
+  if (!e.push) return;
+  let list = pushEvents.get(e.push);
+  if (!list) { list = []; pushEvents.set(e.push, list); }
+  if (list.some((x) => x.t === e.t && x.text === e.text)) return;   // replay after reconnect
+  list.push({ t: e.t, kind: e.kind, text: e.text });
+  if (list.length > 60) list.shift();
+  if (pushEvents.size > 80) pushEvents.delete(pushEvents.keys().next().value);
+  if (shownIncident !== null && incidents.get(shownIncident)?.d.push === e.push) renderIncidentLog();
+}
+
+function angleAt(t) {
+  let best = null;
+  for (const s of plantHist) if (!best || Math.abs(s[0] - t) < Math.abs(best[0] - t)) best = s;
+  return best && Math.abs(best[0] - t) <= 100 ? best[1] : null;
+}
+
+function onIncident(d) {
+  if (incidents.has(d.id)) return;                                   // replay after reconnect
+  const th = angleAt(now() - (d.age_ms || 0));
+  incidents.set(d.id, {
+    d, ang: th === null ? null : th * 180 / Math.PI,
+    angNote: th === null ? (plantHist.length ? "no sample near that moment" : "no plant data")
+                         : d.age_ms ? `${d.age_ms} ms before save · ±10 ms` : "at save time · ±10 ms",
+  });
+  while (incidents.size > 30) incidents.delete(incidents.keys().next().value);
+  showIncident(d.id);
+}
+
+function onSummary(s) {
+  summaries.set(s.id, s);
+  if (s.id === shownIncident) renderSummary();
+}
+
+const OUTCOME = { "refused": "REFUSED", "rolled back": "ROLLED BACK", "failed": "FAILED" };
+const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
+function shortReason(r) {
+  return (r || "").replace(/^\w+ #\d+:\s*/, "").replace(/\s*\(.*$/, "").replace(/:.*$/, "").slice(0, 60);
+}
+
+function showIncident(id) {
+  const rec = incidents.get(id);
+  if (!rec) return;
+  shownIncident = id;
+  const d = rec.d;
+  $("incident").style.display = "block";
+  $("i-id").textContent = `Incident ${d.id}`;
+  $("i-stamp").textContent = OUTCOME[d.outcome] || (d.outcome || "").toUpperCase();
+  $("i-meta").textContent = `push #${d.push} · ${d.driver} ${d.from} → ${d.to} · ${d.path}`;
+
+  if (d.has_values && d.op) {
+    /* register values, not the client's command: the live build may have
+       clamped it (the command is in the detail line) */
+    const v = (x) => `${(+x).toFixed(3)} ${d.unit}`;
+    $("i-head").textContent = `${cap(d.op)} #${d.seq}: ${d.from} wrote ${v(d.live)} to ${d.reg}. ${d.to} would have written ${v(d.new)}.`;
+  } else {
+    $("i-head").textContent = cap(d.reason || "No reason recorded.");
+  }
+
+  $("i-op").textContent = d.op ? `${d.op} #${d.seq}` : "—";
+  $("i-op-sub").textContent = d.detail ? d.detail
+    : d.worst_us ? `slowest op ${fmt.format(d.worst_us)} µs · budget ${fmt.format(d.budget_us)} µs` : "";
+  if (!d.op && d.wait_new_us) $("i-op-sub").textContent += ` · new build busy-waits ${fmt.format(d.wait_new_us)} µs in one op`;
+
+  $("i-ang").innerHTML = rec.ang === null ? "—" : `${rec.ang.toFixed(2)}<small>°</small>`;
+  $("i-ang-sub").textContent = rec.angNote;
+
+  $("i-dec").textContent = OUTCOME[d.outcome] || d.outcome;
+  $("i-dec-sub").textContent = shortReason(d.reason);
+
+  $("i-ops").textContent = d.recording ? fmt.format(d.ops) : "—";
+  $("i-ops-sub").textContent = d.recording ? "from the flight recorder" : "no shadow, nothing recorded";
+  $("i-cmd").textContent = d.recording && d.replay ? d.replay : "—";
+  $("i-cmd-sub").textContent = d.dir || "";
+
+  renderSummary();
+  renderIncidentLog();
+
+  const list = $("i-list");
+  list.innerHTML = "";
+  const all = [...incidents.values()].reverse();
+  $("i-list-box").style.display = all.length > 1 ? "grid" : "none";
+  for (const r of all.slice(0, 12)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-current", r.d.id === id ? "true" : "false");
+    b.innerHTML = `<span></span><span class="o"></span><span class="w"></span>`;
+    b.children[0].textContent = `#${r.d.id}`;
+    b.children[1].textContent = OUTCOME[r.d.outcome] || r.d.outcome;
+    b.children[2].textContent = `${r.d.from} → ${r.d.to}`;
+    b.onclick = () => showIncident(r.d.id);
+    list.append(b);
+  }
+}
+
+function renderSummary() {
+  const s = summaries.get(shownIncident);
+  $("i-by").textContent = !s ? "Summary" : s.by === "claude" ? "Written by Claude" : "Template summary";
+  const p = $("i-sum");
+  p.textContent = s ? s.text : "Writing the summary…";
+  p.className = s ? "" : "wait";
+}
+
+function renderIncidentLog() {
+  const rec = incidents.get(shownIncident);
+  const box = $("i-log");
+  box.innerHTML = "";
+  const list = rec ? pushEvents.get(rec.d.push) || [] : [];
+  if (!list.length) { box.innerHTML = `<div class="empty">No events kept for this push.</div>`; return; }
+  for (const e of list) {
+    const row = document.createElement("div");
+    row.style.animation = "none";
+    row.innerHTML = `<span class="t"></span><span class="k ${e.kind}"></span><span class="x"></span>`;
+    row.children[0].textContent = (e.t / 1000).toFixed(3);
+    row.children[1].textContent = e.kind;
+    row.children[2].textContent = e.text;
+    box.append(row);
+  }
+}
+
 function connect() {
   const es = new EventSource("/events");
   const set = (cls, t) => { $("conn").className = "conn " + cls; $("conntext").textContent = t; };
@@ -649,7 +903,10 @@ function connect() {
   es.onerror = () => set("down", "reconnecting");
   es.onmessage = (m) => {
     const d = JSON.parse(m.data);
-    if (d.src === "dashboard") $("demo").style.display = d.demo ? "inline-block" : "none";
+    if (d.type === "summary") onSummary(d);
+    else if (d.type === "coverage") onCoverage(d);
+    else if (d.type === "incident") onIncident(d);
+    else if (d.src === "dashboard") $("demo").style.display = d.demo ? "inline-block" : "none";
     else if (d.src === "plant") onPlant(d);
     else if (d.src === "balance") onBalance(d);
     else if (d.type === "event") onEvent(d);

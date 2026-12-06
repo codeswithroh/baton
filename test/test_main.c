@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../lib/core.h"
+#include "../lib/cover.h"
+#include "../lib/flight.h"
 #include "../drivers/imu/imu.h"
 #include "../drivers/motor/motor.h"
 #include "../sim/model.h"
@@ -428,6 +430,194 @@ static void test_fault_spec(void)
     CHECK(baton_fault_parse("in.a-very-long-phase-name-here:kill", &f) == -EINVAL, "long phase");
 }
 
+
+/* ------------------------------------------- flight recorder and replay */
+
+/* Live traffic of `live` after a snapshot, as the ring would carry it. */
+static baton_ring_t *record_traffic(const baton_driver_t *live, int cycles, double th0,
+                                    uint8_t *snap, size_t *snap_len)
+{
+    uint32_t cap = 8192;
+    baton_ring_t *ring = malloc(baton_ring_bytes(cap));
+    baton_ring_init(ring, cap);
+    rig_t r;
+    rig_init(&r, live, th0, NULL);
+    for (int t = 0; t < cycles; t++) {
+        if (t == 200) {
+            baton_tlv_w w = { snap, BATON_STATE_MAX, 0, 0 };
+            baton_snapshot_begin(&w, live, r.motor_state);
+            baton_snapshot_add_ocb(&w, 7, 1234, r.motor_ocb, live->ocb_size);
+            *snap_len = w.len;
+            r.ring = ring;
+            r.seq = 0;
+        }
+        rig_cycle(&r);
+        if (t == 700)
+            r.pole.thd += 0.8;          /* a tap: forces well over 2 N */
+        if (t == 300) {
+            motor_stats_t st;
+            size_t out = sizeof st;
+            baton_rec_t rec;
+            baton_run_devctl(live, r.motor_state, r.motor_ocb, &r.motor_dev, 7,
+                             DCMD_MOTOR_GET_STATS, NULL, 0, &st, &out, &rec);
+            motor_record(&r, &rec);
+        }
+    }
+    rig_free(&r);
+    return ring;
+}
+
+/* What the incoming build does: shadow the ring, recording as it goes. */
+static void shadow_recorded(const baton_driver_t *cand, baton_ring_t *ring, const uint8_t *snap,
+                            size_t snap_len, size_t flight_cap, baton_flight_t *f,
+                            baton_shadow_t *sh, baton_cover_t *cov)
+{
+    baton_flight_init(f, flight_cap);
+    baton_flight_start(f, snap, snap_len);
+    baton_shadow_init(sh, cand);
+    baton_shadow_load(sh, snap, snap_len);
+    baton_cover_init(cov, cand);
+    baton_rec_t rec;
+    while (baton_ring_pop(ring, &rec)) {
+        baton_flight_add(f, sh, &rec);
+        baton_cover_add(cov, &rec);
+        if (baton_shadow_step(sh, &rec) != BDIV_NONE)
+            break;                      /* the incoming build stops at the first */
+    }
+}
+
+static void test_flight(void)
+{
+    static uint8_t snap[BATON_STATE_MAX];
+    size_t snap_len = 0;
+
+    printf("flight recorder: 2.0.1-bad refused, recording replays to the same divergence\n");
+    /* a small start: commands stay under 2 N until the tap at cycle 700 */
+    baton_ring_t *ring = record_traffic(&motor_driver_v1, 3000, 0.02, snap, &snap_len);
+    baton_flight_t f;
+    baton_shadow_t sh;
+    baton_cover_t cov;
+    /* a small recorder, so the divergence lands after a few checkpoints */
+    shadow_recorded(&motor_driver_v3, ring, snap, snap_len, 128, &f, &sh, &cov);
+    CHECK(sh.diverged == 1 && sh.have_div, "bad build not caught (%llu)", (unsigned long long)sh.diverged);
+    CHECK(f.checkpoint && f.folded > 0, "expected checkpoints (folded %llu)", (unsigned long long)f.folded);
+    baton_explain_t x;
+    baton_explain(&sh, "2.0.1-bad", &x);
+    CHECK(x.have && !strcmp(x.op, "write") && !strcmp(x.reg, "FORCE") && !strcmp(x.unit, "N"),
+          "explain: op %s reg %s unit %s", x.op, x.reg, x.unit);
+    CHECK(x.has_values && fabs(x.live) > 2.0 && fabs(fabs(x.nev) - 2.0) < 1e-9 && x.has_input &&
+          fabs(x.input) >= fabs(x.live) - 1e-9, "values live %.3f new %.3f input %.3f", x.live, x.nev, x.input);
+    CHECK(strstr(x.text, "FORCE: live wrote ") && strstr(x.text, "2.0.1-bad wrote ") &&
+          strstr(x.text, "2 N"), "text: %s", x.text);
+    printf("    %s #%llu: %s\n", x.op, (unsigned long long)x.seq, x.text);
+
+    baton_flight_meta_t m = { "motor", "1.0.0", "2.0.1-bad", 0, 7 };
+    size_t cap = baton_flight_encoded_max(&f);
+    uint8_t *buf = malloc(cap);
+    size_t len = baton_flight_encode(&f, &m, buf, cap);
+    CHECK(len > 0 && len <= cap, "encode %zu of %zu", len, cap);
+
+    baton_flight_t g;
+    baton_flight_meta_t gm;
+    CHECK(baton_flight_decode(buf, len, &g, &gm) == 0, "decode");
+    CHECK(g.n == f.n && g.snap_len == f.snap_len && g.checkpoint == f.checkpoint &&
+          g.folded == f.folded && !strcmp(gm.new_version, "2.0.1-bad") && gm.push_id == 7,
+          "decoded header differs");
+    int same = 1;
+    for (size_t i = 0; i < g.n && same; i++)
+        same = g.rec[i].seq == f.rec[i].seq && g.rec[i].nmmio == f.rec[i].nmmio &&
+               g.rec[i].in_len == f.rec[i].in_len &&
+               !memcmp(g.rec[i].in, f.rec[i].in, f.rec[i].in_len) &&
+               !memcmp(g.rec[i].mmio, f.rec[i].mmio, f.rec[i].nmmio * sizeof f.rec[i].mmio[0]);
+    CHECK(same, "decoded records differ");
+
+    baton_replay_result_t rr;
+    CHECK(baton_replay(&motor_driver_v3, &g, 0, "2.0.1-bad", &rr) == 0, "replay");
+    CHECK(rr.diverged && rr.div_index == g.n - 1 && rr.why.seq == x.seq &&
+          !strcmp(rr.why.text, x.text) && !strcmp(rr.first_div, sh.first_div),
+          "replay did not reproduce: %s / %s", rr.why.text, rr.first_div);
+    CHECK(baton_replay(&motor_driver_v2, &g, 0, "2.0.0", &rr) == 0 && !rr.diverged &&
+          rr.replayed == g.n, "2.0.0 against the same recording: %s", rr.first_div);
+    CHECK(baton_replay(&motor_driver_v1, &g, 0, "1.0.0", &rr) == 0 && !rr.diverged,
+          "1.0.0 against its own traffic: %s", rr.first_div);
+
+    /* damage */
+    buf[len / 2] ^= 0x01;
+    baton_flight_t h;
+    baton_flight_meta_t hm;
+    CHECK(baton_flight_decode(buf, len, &h, &hm) == -EINVAL, "flipped bit accepted");
+    buf[len / 2] ^= 0x01;
+    CHECK(baton_flight_decode(buf, len - 9, &h, &hm) == -EINVAL, "cut-short file accepted");
+    CHECK(baton_flight_decode(buf, 10, &h, &hm) == -EINVAL, "tiny file accepted");
+    free(buf);
+    baton_flight_free(&g);
+    baton_flight_free(&f);
+    baton_shadow_free(&sh);
+    free(ring);
+
+    printf("replay: 2.0.2-slow's 2 ms wait shows up although shadow passes\n");
+    ring = record_traffic(&motor_driver_v1, 1500, 0.12, snap, &snap_len);
+    shadow_recorded(&motor_driver_v4, ring, snap, snap_len, 4096, &f, &sh, &cov);
+    CHECK(!sh.diverged && sh.wait_new_max == 2000 && sh.wait_live_max == 0 &&
+          sh.wait_new_op == BOP_WRITE, "waits: new %u (op %u), live %u", sh.wait_new_max,
+          sh.wait_new_op, sh.wait_live_max);
+
+    printf("coverage of that traffic\n");
+    unsigned seen, declared;
+    baton_cover_count(&cov, &seen, &declared);
+    /* 2.0.2-slow declares open, close, read, write + 4 devctls */
+    CHECK(declared == 8 && seen == 2, "seen %u of %u", seen, declared);
+    char so[200], mi[200];
+    baton_cover_text(&cov, so, sizeof so, mi, sizeof mi);
+    CHECK(strstr(so, "write ") && strstr(so, "devctl GET_STATS 1") && strstr(mi, "devctl SET_SLEW") &&
+          strstr(mi, "open") && !strstr(mi, "write"), "seen '%s' missing '%s'", so, mi);
+    const baton_cover_reg_t *fr = NULL;
+    for (uint32_t i = 0; i < cov.nregs; i++)
+        if (!strcmp(cov.reg[i].name, "FORCE"))
+            fr = &cov.reg[i];
+    CHECK(fr && fr->nw > 1000 && fr->wmin < 0 && fr->wmax > 2000, "FORCE range %lld..%lld (%u)",
+          fr ? (long long)fr->wmin : 0, fr ? (long long)fr->wmax : 0, fr ? fr->nw : 0);
+    /* the range is what reached the register (commands clamped at 20 N) */
+    int64_t lo = INT64_MAX, hi = INT64_MIN;
+    for (size_t i = 0; i < f.n; i++)
+        for (uint16_t k = 0; k < f.rec[i].nmmio; k++)
+            if (f.rec[i].mmio[k].kind == BMMIO_WRITE && f.rec[i].mmio[k].off == MOTOR_REG_FORCE) {
+                int32_t v = (int32_t)f.rec[i].mmio[k].val;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+    CHECK(fr && fr->wmin == lo && fr->wmax == hi, "range %lld..%lld, register %lld..%lld",
+          fr ? (long long)fr->wmin : 0, fr ? (long long)fr->wmax : 0, (long long)lo, (long long)hi);
+
+    baton_cover_need_t need[2];
+    char why[200];
+    CHECK(baton_cover_need_parse("FORCE -0.5 0.5", &need[0]) == 0 && need[0].lo == -0.5 &&
+          need[0].hi == 0.5 && !strcmp(need[0].reg, "FORCE"), "parse with spaces");
+    CHECK(baton_cover_check(&cov, 0, need, 1, why, sizeof why) == 0, "FORCE +-0.5 N: %s", why);
+    CHECK(baton_cover_need_parse("FORCE=-30..30", &need[1]) == 0 && need[1].lo == -30 &&
+          need[1].hi == 30, "parse =lo..hi");
+    CHECK(baton_cover_check(&cov, 0, need, 2, why, sizeof why) == -1 &&
+          strstr(why, "shadow saw FORCE from ") && strstr(why, ", needs -30 to 30 N"),
+          "why: %s", why);
+    printf("    %s\n", why);
+    baton_cover_need_t nope;
+    CHECK(baton_cover_need_parse("SPEED 0 1", &nope) == 0 &&
+          baton_cover_check(&cov, 0, &nope, 1, why, sizeof why) == -1 && strstr(why, "no register SPEED"),
+          "unknown register: %s", why);
+    CHECK(baton_cover_need_parse("TEMP 0 1", &nope) == 0 &&
+          baton_cover_check(&cov, 0, &nope, 1, why, sizeof why) == -1 && strstr(why, "no TEMP accesses"),
+          "unseen register: %s", why);
+    CHECK(baton_cover_check(&cov, 25, NULL, 0, why, sizeof why) == 0, "25%% of 8 with 2 seen");
+    CHECK(baton_cover_check(&cov, 50, NULL, 0, why, sizeof why) == -1 && strstr(why, "2 of 8"),
+          "50%%: %s", why);
+    CHECK(baton_cover_need_parse("FORCE 1", &nope) == -1 && baton_cover_need_parse("FORCE 2 1", &nope) == -1 &&
+          baton_cover_need_parse("=1..2", &nope) == -1 && baton_cover_need_parse("FORCE 1..2x", &nope) == -1,
+          "bad ranges accepted");
+    baton_flight_free(&f);
+    baton_shadow_free(&sh);
+    free(ring);
+}
+
 int main(void)
 {
     test_tlv();
@@ -439,6 +629,7 @@ int main(void)
     test_imu_stalled_writer();
     test_snapshot_abi();
     test_fault_spec();
+    test_flight();
     test_trust();
     printf("\n%d checks, %d failed\n", test_checks, test_failures);
     return test_failures ? 1 : 0;

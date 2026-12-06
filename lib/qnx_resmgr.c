@@ -53,6 +53,8 @@ struct bocb;
 #include "baton/baton.h"
 #include "baton/dcmd.h"
 #include "core.h"
+#include "cover.h"
+#include "flight.h"
 #include "proto.h"
 
 /* ------------------------------------------------------------ types */
@@ -140,6 +142,7 @@ static struct {
     /* takeover options */
     char       peer[BATON_MAX_NAME];
     char       stage[BATON_MAX_PATH];
+    char       from[32];        /* the running build's version (--from) */
     uint32_t   push_id;
     int        no_shadow;
     unsigned   relax;
@@ -327,6 +330,7 @@ static void rec_commit(baton_rec_t *rec)
     if (!rec || !g.ring)
         return;
     rec->seq = g.ring_seq++;
+    rec->t_us = now_us();
     baton_ring_push(g.ring, rec);
     if (g.ring_seq == 100)
         fault_point("out.shadow");
@@ -473,10 +477,14 @@ static void ocb_free(IOFUNC_OCB_T *o)
     free(o);
 }
 
+static volatile int incident_sending;   /* see on_retire */
+
 static void *exit_later(void *arg)
 {
     (void)arg;
     usleep(50000);
+    for (int i = 0; incident_sending && i < 300; i++)
+        usleep(10000);
     LOG("retired and idle: exiting");
     exit(0);
 }
@@ -1504,6 +1512,8 @@ static void transferred_free_locked(void)
     }
 }
 
+static void incident_after_rollback(void);
+
 static void on_retire(message_context_t *ctp)
 {
     if (lock_timed(500) != EOK) {
@@ -1519,6 +1529,7 @@ static void on_retire(message_context_t *ctp)
     pthread_mutex_unlock(&g.lock);
     reply_status(ctp, 0, 0);
     LOG("retired%s", idle ? "; no connections left" : "; relaying until clients close");
+    incident_after_rollback();
     if (idle) {
         pthread_t t;
         pthread_create(&t, NULL, exit_later, NULL);
@@ -1565,6 +1576,8 @@ static int sender_ok(message_context_t *ctp)
     return 1;
 }
 
+static void incident_drop(void);
+
 static int msg_handler(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
     (void)flags; (void)handle;
@@ -1591,6 +1604,7 @@ static int msg_handler(message_context_t *ctp, int code, unsigned flags, void *h
         g.watch = 0;
         reply_status(ctp, 0, 0);
         LOG("watch window passed; upgrade committed");
+        incident_drop();
         break;
     default:
         MsgError(ctp->rcvid, ENOSYS);
@@ -1632,6 +1646,117 @@ static void hello(int takeover)
 
 static char ring_shm[BATON_MAX_NAME];
 
+/* Flight recorder: what our shadow replayed, kept until batond decides.
+ * Refused: sent at once. Handed over: kept through the watch window, sent
+ * if batond rolls us back (BM_RETIRE), dropped when the push commits. */
+#define FLIGHT_CAP 1024
+static baton_flight_t flight;
+static baton_cover_t  cover;
+static bm_incident_t  inc;
+static pthread_mutex_t inc_lock = PTHREAD_MUTEX_INITIALIZER;
+static int            inc_ready;
+
+static void incident_prepare(const baton_shadow_t *sh)
+{
+    pthread_mutex_lock(&inc_lock);
+    memset(&inc, 0, sizeof inc);
+    inc.hdr.type = BM_INCIDENT;
+    inc.push_id = g.push_id;
+    inc.replayed = sh->replayed;
+    inc.wait_new_us = sh->wait_new_max;
+    inc.wait_live_us = sh->wait_live_max;
+    inc.wait_new_op = sh->wait_new_op;
+    baton_explain_t x;
+    baton_explain(sh, g.drv->version, &x);
+    inc.have = (uint32_t)x.have;
+    inc.has_values = (uint32_t)x.has_values;
+    inc.has_input = (uint32_t)x.has_input;
+    inc.seq = x.seq;
+    inc.t_us = x.t_us;
+    inc.live = x.live;
+    inc.nev = x.nev;
+    inc.input = x.input;
+    strlcpy(inc.op, x.op, sizeof inc.op);
+    strlcpy(inc.reg, x.reg, sizeof inc.reg);
+    strlcpy(inc.unit, x.unit, sizeof inc.unit);
+    strlcpy(inc.text, x.text, sizeof inc.text);
+    inc_ready = flight.rec != NULL;
+    pthread_mutex_unlock(&inc_lock);
+}
+
+static void incident_drop(void)
+{
+    pthread_mutex_lock(&inc_lock);
+    inc_ready = 0;
+    baton_flight_free(&flight);
+    pthread_mutex_unlock(&inc_lock);
+}
+
+/* Send the recording to batond (which writes the incident), then free it. */
+static void incident_send(uint32_t why)
+{
+    pthread_mutex_lock(&inc_lock);
+    if (!inc_ready || g.batond < 0) {
+        inc_ready = 0;
+        baton_flight_free(&flight);
+        pthread_mutex_unlock(&inc_lock);
+        return;
+    }
+    inc_ready = 0;
+    inc.why = why;
+    baton_flight_meta_t m;
+    memset(&m, 0, sizeof m);
+    strlcpy(m.driver, g.drv->name, sizeof m.driver);
+    strlcpy(m.live_version, g.from[0] ? g.from : "?", sizeof m.live_version);
+    strlcpy(m.new_version, g.drv->version, sizeof m.new_version);
+    m.relax = g.relax;
+    m.push_id = g.push_id;
+    size_t cap = baton_flight_encoded_max(&flight);
+    uint8_t *buf = malloc(cap);
+    size_t len = buf ? baton_flight_encode(&flight, &m, buf, cap) : 0;
+    size_t nrec = flight.n;
+    baton_flight_free(&flight);
+    inc.hdr.len = (uint32_t)len;
+    inc.nrec = len ? (uint32_t)nrec : 0;
+    iov_t iov[2];
+    SETIOV(&iov[0], &inc, sizeof inc);
+    SETIOV(&iov[1], buf, len);
+    bm_status_reply_t r = { 0, 0 };
+    uint64_t ns = 2000000000ull;
+    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &ns, NULL);
+    if (MsgSendvs(g.batond, iov, len ? 2 : 1, &r, sizeof r) == -1)
+        LOG("could not send the flight recording to batond: %s", strerror(errno));
+    else
+        LOG("flight recording sent: %zu ops, %zu bytes", nrec, len);
+    pthread_mutex_unlock(&inc_lock);
+    free(buf);
+}
+
+static void *incident_thread(void *arg)
+{
+    (void)arg;
+    incident_send(INC_ROLLED_BACK);
+    incident_sending = 0;
+    return NULL;
+}
+
+/* batond rolled us back and retired us: it is waiting for nothing from us,
+ * but it may be busy, so send from our own thread. */
+static void incident_after_rollback(void)
+{
+    pthread_mutex_lock(&inc_lock);
+    int ready = inc_ready;
+    pthread_mutex_unlock(&inc_lock);
+    if (!ready)
+        return;
+    incident_sending = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, incident_thread, NULL) == EOK)
+        pthread_detach(t);
+    else
+        incident_sending = 0;
+}
+
 static int shadow_open(int coid, baton_shadow_t *sh, baton_ring_t **ring, size_t *ring_bytes)
 {
     static uint8_t buf[sizeof(bm_shadow_begin_reply_t) + BATON_STATE_MAX + 8192];
@@ -1644,6 +1769,8 @@ static int shadow_open(int coid, baton_shadow_t *sh, baton_ring_t **ring, size_t
     int rc = baton_shadow_load(sh, buf + sizeof *r, r->snap_len);
     if (rc)
         return rc;
+    if (flight.rec)
+        baton_flight_start(&flight, buf + sizeof *r, r->snap_len);
     strlcpy(ring_shm, r->shm, sizeof ring_shm);
     int fd = shm_open(r->shm, O_RDWR, 0);
     if (fd < 0)
@@ -1680,6 +1807,10 @@ static int report(const baton_shadow_t *sh, uint32_t overflow, bm_decision_t *d)
     rep.skipped = sh->skipped;
     rep.gaps = sh->gaps;
     strlcpy(rep.first_div, sh->first_div, sizeof rep.first_div);
+    rep.wait_new_us = sh->wait_new_max;
+    rep.wait_live_us = sh->wait_live_max;
+    rep.wait_new_op = sh->wait_new_op;
+    rep.cover = cover;
     if (g.batond < 0) {
         /* standalone: accept after 1000 clean ops */
         d->decision = sh->diverged ? DECIDE_ABORT : sh->replayed >= 1000 ? DECIDE_GO : DECIDE_CONTINUE;
@@ -1767,6 +1898,9 @@ static int incoming_run(void)
         baton_shadow_init(&sh, g.drv);
         have_shadow = 1;
         sh.relax = g.relax;
+        baton_cover_init(&cover, g.drv);
+        if (baton_flight_init(&flight, FLIGHT_CAP))
+            LOG("no memory for the flight recorder; an incident will have no recording");
         int rc = shadow_open(coid, &sh, &ring, &ring_bytes);
         if (rc) {
             LOG("shadow start failed: %s", strerror(-rc));
@@ -1777,8 +1911,15 @@ static int incoming_run(void)
         uint64_t last_report = now_us();
         for (;;) {
             baton_rec_t rec;
-            while (baton_ring_pop(ring, &rec))
+            while (baton_ring_pop(ring, &rec)) {
+                if (!sh.diverged) {
+                    /* the recording ends with the op that diverged */
+                    if (flight.rec)
+                        baton_flight_add(&flight, &sh, &rec);
+                    baton_cover_add(&cover, &rec);
+                }
                 baton_shadow_step(&sh, &rec);
+            }
             if (sh.replayed >= 100)
                 fault_point("in.shadow");
             uint32_t overflow = atomic_load(&ring->overflow);
@@ -1805,13 +1946,17 @@ static int incoming_run(void)
         LOG("shadow done: %llu ops replayed, %llu diverged%s%s",
             (unsigned long long)sh.replayed, (unsigned long long)sh.diverged,
             sh.first_div[0] ? ": " : "", sh.first_div);
+        incident_prepare(&sh);
         if (rc || d.decision == DECIDE_ABORT) {
             shadow_close(coid, &ring, ring_bytes);
             baton_shadow_free(&sh);
             name_close(coid);
-            if (rc)
+            if (rc) {
+                incident_drop();
                 return rc;
+            }
             LOG("upgrade refused: %s", d.reason);
+            incident_send(INC_REFUSED);
             return -ECANCELED;
         }
         /* GO or PROMOTE: keep the ring mapped. The outgoing build stops
@@ -1872,6 +2017,8 @@ static int incoming_run(void)
     }
     if (have_shadow)
         baton_shadow_free(&sh);
+    if (rc || (flags & CUTOVER_PROMOTED))
+        incident_drop();        /* only a rollback after the watch needs it */
     if (rc) {
         LOG("handoff failed: %s", strerror(-rc));
         return rc;
@@ -1896,8 +2043,10 @@ void baton_usage(const char *prog)
         "       --user: after mapping the device, drop root and keep only the\n"
         "       abilities a driver needs (pathspace; mem_phys with --phys)\n"
         "       started by batond for a live upgrade:\n"
-        "          ... --takeover CHANNEL --push ID [--no-shadow] [--relax-output]\n",
-        prog);
+        "          ... --takeover CHANNEL --push ID [--from VERSION] [--no-shadow] [--relax-output]\n"
+        "       replay a flight recording (no device, no root needed):\n"
+        "          %s --replay /var/baton/incidents/ID\n",
+        prog, prog);
 }
 
 static int parse_args(int argc, char **argv)
@@ -1919,6 +2068,7 @@ static int parse_args(int argc, char **argv)
             devopt = 0;
             if (!strcmp(a, "--takeover") && v)    { strlcpy(g.peer, v, sizeof g.peer); i++; }
             else if (!strcmp(a, "--push") && v)   { g.push_id = (uint32_t)strtoul(v, NULL, 0); i++; }
+            else if (!strcmp(a, "--from") && v)   { strlcpy(g.from, v, sizeof g.from); i++; }
             else if (!strcmp(a, "--no-shadow"))   { g.no_shadow = 1; }
             else if (!strcmp(a, "--relax-output")){ g.relax |= BRELAX_OUTPUT; }
             else if (!strcmp(a, "--threads") && v){ i++; }
@@ -1999,6 +2149,10 @@ static int drop_privileges(void)
 
 int baton_main(const baton_driver_t *drv, int argc, char **argv)
 {
+    /* offline: run this build against an incident's recording */
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--replay"))
+            return i + 1 < argc ? baton_replay_main(drv, argv[i + 1]) : (baton_usage(argv[0]), 4);
     g.drv = drv;
     g.prog = argv[0];
     g.cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;

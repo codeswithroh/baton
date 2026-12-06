@@ -68,6 +68,24 @@ int  baton_tlv_u32(const void *val, uint16_t len, uint32_t *out);
 int  baton_tlv_i32(const void *val, uint16_t len, int32_t *out);
 int  baton_tlv_u64(const void *val, uint16_t len, uint64_t *out);
 
+/* -------------------------------------------------------- descriptions */
+
+/* Optional tables a driver can publish so Baton can report shadow coverage
+ * and explain a divergence in engineering units ("FORCE: live wrote 3.500 N,
+ * new wrote 2.000 N") instead of raw register values. */
+typedef struct baton_reg_desc {
+    uint32_t    off;
+    const char *name;       /* "FORCE"; NULL ends the table */
+    const char *unit;       /* "N", or "" for a raw value */
+    uint32_t    scale;      /* register counts per unit (1000 for milli-units); 0 or 1 = as is */
+    int         is_signed;  /* the register holds an int32 */
+} baton_reg_desc_t;
+
+typedef struct baton_cmd_desc {
+    unsigned    dcmd;
+    const char *name;       /* "SET_LIMIT"; NULL ends the table */
+} baton_cmd_desc_t;
+
 /* ------------------------------------------------------------- driver */
 
 typedef struct baton_driver {
@@ -97,6 +115,13 @@ typedef struct baton_driver {
     /* Optional: convert one per-open record from an older abi. If NULL the
      * bytes are copied (truncated or zero-extended). */
     int     (*import_ocb)(void *ocb, const void *data, size_t len, uint32_t from_abi);
+
+    /* Optional descriptions (see above). write_as names a register in regs
+     * whose units also describe a 4-byte write() payload (the motor's force
+     * command is in FORCE's units), or NULL. */
+    const baton_reg_desc_t *regs;
+    const baton_cmd_desc_t *cmds;
+    const char             *write_as;
 } baton_driver_t;
 
 /* Parse the standard command line (see baton_usage), attach the device and

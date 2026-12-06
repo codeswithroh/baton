@@ -49,6 +49,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <dirent.h>
 
 #include "../lib/proto.h"
 #include "../lib/trust.h"
@@ -147,6 +148,25 @@ typedef struct push {
     baton_build_t build;        /* what was checked */
     char        copy[BATON_MAX_PATH];   /* our private verified copy, if any */
     char        run[BATON_MAX_PATH];    /* what was started: copy or binary */
+    char        reason[200];    /* why it was refused or rolled back */
+    /* shadow coverage: what the push needs, what the last report showed */
+    baton_cover_need_t need[BATON_POLICY_COVER + 1];
+    int         nneed;
+    int         have_cover;
+    baton_cover_t cover;
+    uint64_t    t_cover_note;
+    uint32_t    wait_new_us, wait_live_us, wait_new_op;
+    /* the incident a refusal or rollback leaves behind */
+    uint32_t    incident;       /* id, 0 = none */
+    int         inc_pending;    /* waiting for the build's flight recording */
+    uint64_t    t_incident;
+    int         have_inc;
+    bm_incident_t inc;
+    int         have_rec;       /* recording.bin written */
+    uint32_t    rec_ops;        /* ops in it */
+    char        driver[32];
+    int         promoted;       /* became owner from its shadow's state */
+    int         took_back;      /* rolled back by a take-back (it retires) */
 } push_t;
 
 #define MAX_PUSHES 16
@@ -183,7 +203,8 @@ static push_t *push_alloc(void)
     for (int i = 0; i < MAX_PUSHES; i++) {
         if (!pushes[i].used)
             return &pushes[i];
-        if (pushes[i].st == P_DONE && (!oldest || pushes[i].id < oldest->id))
+        if (pushes[i].st == P_DONE && !pushes[i].inc_pending &&
+            (!oldest || pushes[i].id < oldest->id))
             oldest = &pushes[i];
     }
     return oldest;
@@ -465,6 +486,9 @@ static void emit(push_t *p, const char *kind, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(e->text, sizeof e->text, fmt, ap);
     va_end(ap);
+    if (p && !p->reason[0] && p->st != P_DONE &&
+        (!strcmp(kind, "refused") || !strcmp(kind, "rollback") || !strcmp(kind, "error")))
+        snprintf(p->reason, sizeof p->reason, "%s", e->text);
 
     fprintf(stderr, "[batond] push %u: %s\n", e->push_id, e->text);
     audit_append(e->push_id, kind, e->text);
@@ -524,7 +548,8 @@ static void send_handoff(push_t *p, const char *what, const bm_hold_t *h)
 static int push_outcome(uint32_t id)
 {
     push_t *p = push_find(id);
-    return p ? (int)p->outcome : PUSH_FAILED;
+    /* `baton push` waits for the incident too, so it can print its id */
+    return p ? (p->inc_pending ? PUSH_RUNNING : (int)p->outcome) : PUSH_FAILED;
 }
 
 static int fill_wait(const waiter_t *w, bm_wait_reply_t *r)
@@ -633,11 +658,15 @@ static void disarm(push_t *p)
             call_driver(reg[i].name, BM_FAULT, "");
 }
 
+static void incident_open(push_t *p);
+
 static void finish(push_t *p, uint32_t outcome)
 {
     p->st = P_DONE;
     p->outcome = outcome;
     disarm(p);
+    if (outcome != PUSH_COMMITTED)
+        incident_open(p);
     /* the build is loaded (or gone) by now; a running build keeps its
      * image, so the private copy can go */
     if (p->copy[0]) {
@@ -693,6 +722,7 @@ static void rollback(push_t *p, const char *why)
     }
     sb->role = E_OWNER;
     in->role = E_STANDBY;
+    p->took_back = 1;
     call_driver(in->name, BM_RETIRE, NULL);
     in->role = E_RELAY;
     emit(p, "rollback", "rolled back: %s is serving %s again; %s retired",
@@ -716,6 +746,266 @@ static void commit(push_t *p)
          p->req.watch_ms);
     finish(p, PUSH_COMMITTED);
     send_registry();
+}
+
+/* ----------------------------------------------------------- incidents */
+
+/* A refused or rolled-back push leaves an incident in STATE_DIR/incidents/ID:
+ *   incident.txt   what happened, one "key: value" per line
+ *   events.txt     the push's timeline
+ *   recording.bin  the new build's flight recording, when it shadowed;
+ *                  `baton replay ID` runs any build against it
+ * The newest INCIDENTS_KEPT are kept. */
+#define INCIDENTS_KEPT 32
+static uint32_t next_incident = 1;
+
+static const char *op_name(uint32_t op)
+{
+    static const char *ops[] = { "op", "open", "close", "read", "write", "devctl" };
+    return op <= 5 ? ops[op] : "op";
+}
+
+static void incident_dir(char *out, size_t cap, uint32_t id)
+{
+    snprintf(out, cap, "%s/incidents/%u", state_dir, id);
+}
+
+static void incident_remove(uint32_t id)
+{
+    char dir[BATON_MAX_PATH], f[BATON_MAX_PATH + 32];
+    incident_dir(dir, sizeof dir, id);
+    static const char *files[] = { "incident.txt", "events.txt", "recording.bin" };
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(f, sizeof f, "%s/%s", dir, files[i]);
+        unlink(f);
+    }
+    rmdir(dir);
+}
+
+static void incidents_init(void)
+{
+    char dir[BATON_MAX_PATH];
+    snprintf(dir, sizeof dir, "%s/incidents", state_dir);
+    mkdir(dir, 0700);
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char *end;
+        unsigned long id = strtoul(e->d_name, &end, 10);
+        if (*end == 0 && id >= next_incident && id < 1000000000ul)
+            next_incident = (uint32_t)id + 1;
+    }
+    closedir(d);
+}
+
+static int write_file(const char *path, const void *buf, size_t len)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return -errno;
+    const uint8_t *b = buf;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = write(fd, b + done, len - done);
+        if (n <= 0) {
+            close(fd);
+            return -EIO;
+        }
+        done += (size_t)n;
+    }
+    return close(fd) ? -errno : 0;
+}
+
+static const char *outcome_name(uint32_t o)
+{
+    switch (o) {
+    case PUSH_REFUSED:     return "refused";
+    case PUSH_ROLLED_BACK: return "rolled back";
+    case PUSH_COMMITTED:   return "committed";
+    default:               return "failed";
+    }
+}
+
+static void incident_close(push_t *p);
+
+static void incident_open(push_t *p)
+{
+    p->incident = next_incident++;
+    if (p->incident > INCIDENTS_KEPT)
+        incident_remove(p->incident - INCIDENTS_KEPT);
+    char dir[BATON_MAX_PATH];
+    snprintf(dir, sizeof dir, "%s/incidents", state_dir);
+    mkdir(dir, 0700);
+    incident_dir(dir, sizeof dir, p->incident);
+    if (mkdir(dir, 0700) && errno != EEXIST) {
+        emit(p, "error", "incident %u: %s: %s", p->incident, dir, strerror(errno));
+        p->incident = 0;
+        return;
+    }
+    /* a build that shadowed and is still alive sends its flight recording
+     * (BM_INCIDENT) when it was refused, or rolled back by a take-back; a
+     * promoted build or one that died has nothing to send */
+    int alive = p->incoming > 0 && reg_find_pid(p->incoming) && kill(p->incoming, 0) == 0;
+    int sends = p->outcome == PUSH_REFUSED || (p->outcome == PUSH_ROLLED_BACK && p->took_back);
+    if (!(p->req.flags & PUSH_NO_SHADOW) && p->t_shadow && alive && sends && !p->promoted) {
+        p->inc_pending = 1;
+        p->t_incident = mono_ms();
+        return;
+    }
+    incident_close(p);
+}
+
+static void incident_close(push_t *p)
+{
+    p->inc_pending = 0;
+    if (!p->incident)
+        return;
+    uint32_t id = p->incident;
+    char dir[BATON_MAX_PATH], path[BATON_MAX_PATH + 32];
+    incident_dir(dir, sizeof dir, id);
+    const bm_incident_t *x = p->have_inc ? &p->inc : NULL;
+    int div = x && x->have;
+
+    if (p->have_rec)
+        emit(p, "incident", "incident %u saved in %s; replay it with: baton replay %u", id, dir, id);
+    else
+        emit(p, "incident", "incident %u saved in %s (no flight recording: %s)", id, dir,
+             (p->req.flags & PUSH_NO_SHADOW) ? "shadow was skipped" : "the build sent none");
+
+    /* incident.txt */
+    char txt[4096], hx[65];
+    size_t n = 0;
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char when[40];
+    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
+    baton_hex(hx, p->build.sha256, 32);
+#define T(...) do { if (n < sizeof txt) n += (size_t)snprintf(txt + n, sizeof txt - n, __VA_ARGS__); } while (0)
+    T("incident: %u\n", id);
+    T("time: %s\n", when);
+    T("push: %u\n", p->id);
+    T("path: %s\n", p->req.path);
+    T("from: %s\n", p->out_version);
+    T("to: %s\n", p->in_version[0] ? p->in_version : "(never started)");
+    T("binary: %s\n", p->req.binary);
+    T("sha256: %s\n", hx);
+    T("signed-by: %s\n", p->build.signed_ok ? p->build.key : "(not signed)");
+    T("outcome: %s\n", outcome_name(p->outcome));
+    T("reason: %s\n", p->reason[0] ? p->reason : "(none recorded)");
+    if (div) {
+        T("op: %s #%llu\n", x->op, (unsigned long long)x->seq);
+        T("detail: %s\n", x->text);
+    }
+    if (x)
+        T("ops-replayed: %llu\n", (unsigned long long)x->replayed);
+    if (p->have_cover) {
+        unsigned seen, declared;
+        char ops[200], miss[200];
+        baton_cover_count(&p->cover, &seen, &declared);
+        baton_cover_text(&p->cover, ops, sizeof ops, miss, sizeof miss);
+        T("coverage: %u of %u operations (%s); never: %s\n", seen, declared, ops[0] ? ops : "none",
+          miss[0] ? miss : "nothing");
+    }
+    if (p->wait_new_us || p->wait_live_us)
+        T("waits: %s up to %u us in one %s; %s up to %u us; budget %u us\n", p->in_version,
+          p->wait_new_us, op_name(p->wait_new_op), p->out_version, p->wait_live_us, p->req.budget_us);
+    if (p->worst_us)
+        T("slowest-op: %u us (budget %u us, %u miss%s)\n", p->worst_us, p->req.budget_us,
+          p->violations, p->violations == 1 ? "" : "es");
+    if (p->have_rec)
+        T("recording: recording.bin (%u ops)\nreplay: baton replay %u\n", p->rec_ops, id);
+    else
+        T("recording: none\n");
+#undef T
+    snprintf(path, sizeof path, "%s/incident.txt", dir);
+    int wrc = write_file(path, txt, n < sizeof txt ? n : sizeof txt - 1);
+
+    /* events.txt: this push's timeline, oldest first */
+    static char ev[MAX_EVENTS * (BM_EVENT_TEXT + 32)];
+    size_t el = 0;
+    uint32_t first = next_event > MAX_EVENTS ? next_event - MAX_EVENTS : 1;
+    for (uint32_t q = first; q < next_event; q++) {
+        const bm_event_t *e = &events[q % MAX_EVENTS];
+        if (e->seq == q && e->push_id == p->id && el < sizeof ev)
+            el += (size_t)snprintf(ev + el, sizeof ev - el, "%6u.%03u  %s\n", e->t_ms / 1000,
+                                   e->t_ms % 1000, e->text);
+    }
+    snprintf(path, sizeof path, "%s/events.txt", dir);
+    if (wrc == 0)
+        wrc = write_file(path, ev, el < sizeof ev ? el : sizeof ev - 1);
+    if (wrc)
+        emit(p, "error", "incident %u: writing %s: %s", id, dir, strerror(-wrc));
+
+    /* the dashboard's incident report */
+    char reason[400], detail[400], line[2600], replay[48] = "";
+    if (p->have_rec)
+        snprintf(replay, sizeof replay, "baton replay %u", id);
+    json_escape(reason, sizeof reason, p->reason);
+    json_escape(detail, sizeof detail, div ? x->text : "");
+    uint64_t now_us = mono_ms() * 1000ull;
+    uint32_t age_ms = 0;
+    if (div && x->t_us && x->t_us <= now_us)
+        age_ms = (uint32_t)((now_us - x->t_us) / 1000ull);
+    snprintf(line, sizeof line,
+             "{\"src\":\"batond\",\"type\":\"incident\",\"id\":%u,\"push\":%u,\"t\":%u,"
+             "\"path\":\"%s\",\"driver\":\"%s\",\"from\":\"%s\",\"to\":\"%s\",\"outcome\":\"%s\","
+             "\"reason\":\"%s\",\"op\":\"%s\",\"seq\":%llu,\"detail\":\"%s\",\"reg\":\"%s\","
+             "\"unit\":\"%s\",\"live\":%.6g,\"new\":%.6g,\"has_values\":%u,\"age_ms\":%u,"
+             "\"ops\":%llu,\"recording\":%u,\"dir\":\"%s\",\"replay\":\"%s\","
+             "\"wait_new_us\":%u,\"wait_live_us\":%u,\"budget_us\":%u,\"worst_us\":%u}\n",
+             id, p->id, (uint32_t)(mono_ms() - t0_ms), p->req.path, p->driver, p->out_version,
+             p->in_version, outcome_name(p->outcome), reason, div ? x->op : "",
+             div ? (unsigned long long)x->seq : 0ull, detail, div ? x->reg : "", div ? x->unit : "",
+             div ? x->live : 0.0, div ? x->nev : 0.0, div ? x->has_values : 0u, age_ms,
+             x ? (unsigned long long)x->replayed : 0ull, p->have_rec ? 1u : 0u, dir,
+             replay, p->wait_new_us, p->wait_live_us,
+             p->req.budget_us, p->worst_us);
+    udp_send(line);
+    answer_waiters();
+}
+
+/* The new build's flight recording, after a refusal or a rollback. */
+static void on_incident(int rcvid, const bm_incident_t *m, pid_t sender)
+{
+    bm_status_reply_t r = { 0, 0 };
+    push_t *p = push_find(m->push_id);
+    if (!p || p->incoming != sender || !p->inc_pending) {
+        r.status = -ENOENT;
+        MsgReply(rcvid, EOK, &r, sizeof r);
+        return;
+    }
+    size_t len = m->hdr.len;
+    uint8_t *buf = len && len <= (64u << 20) ? malloc(len) : NULL;
+    if (len && (!buf || MsgRead(rcvid, buf, len, sizeof *m) != (ssize_t)len)) {
+        r.status = -EIO;
+        free(buf);
+        buf = NULL;
+        len = 0;
+    }
+    MsgReply(rcvid, EOK, &r, sizeof r);
+    p->inc = *m;
+    p->inc.text[sizeof p->inc.text - 1] = 0;
+    p->inc.op[sizeof p->inc.op - 1] = 0;
+    p->inc.reg[sizeof p->inc.reg - 1] = 0;
+    p->inc.unit[sizeof p->inc.unit - 1] = 0;
+    p->have_inc = 1;
+    if (len && p->incident) {
+        char path[BATON_MAX_PATH + 32];
+        incident_dir(path, sizeof path, p->incident);
+        strlcat(path, "/recording.bin", sizeof path);
+        int rc = write_file(path, buf, len);
+        if (rc == 0) {
+            p->have_rec = 1;
+            p->rec_ops = m->nrec;
+        } else {
+            emit(p, "error", "incident %u: %s: %s", p->incident, path, strerror(-rc));
+        }
+    }
+    free(buf);
+    incident_close(p);
 }
 
 /* ------------------------------------------------------------ handlers */
@@ -843,6 +1133,11 @@ static void on_push(int rcvid, const bm_push_t *m, int scoid)
     } else if (access(m->binary, X_OK) != 0) {
         r.status = -errno;
         snprintf(r.error, sizeof r.error, "%s: %s", m->binary, strerror(errno));
+    } else if (m->cover[0] && (memchr(m->cover, 0, sizeof m->cover) == NULL ||
+                               baton_cover_need_parse(m->cover, &(baton_cover_need_t){ 0 }))) {
+        r.status = -EINVAL;
+        snprintf(r.error, sizeof r.error, "bad --cover %.60s (want REG=LOW..HIGH, like FORCE=-2..2)",
+                 m->cover);
     } else if (m->fault[0] && !chaos_ok) {
         r.status = -EPERM;
         snprintf(r.error, sizeof r.error, "fault injection is off (start batond with -F)");
@@ -910,11 +1205,17 @@ static void on_push(int rcvid, const bm_push_t *m, int scoid)
     p->req.shadow_min = ask.shadow_ops;
     p->req.watch_ms = ask.watch_ms;
     p->req.budget_us = ask.budget_us;
+    /* coverage: the policy's ranges, plus one the push may add (stricter only) */
+    p->nneed = rule.ncover;
+    memcpy(p->need, rule.cover, sizeof rule.cover);
+    if (m->cover[0] && baton_cover_need_parse(m->cover, &p->need[p->nneed]) == 0)
+        p->nneed++;
     if (!p->req.shadow_ms) p->req.shadow_ms = 15000;
     if (!p->req.max_violations) p->req.max_violations = 1;
     p->outgoing = owner->pid;
     strlcpy(p->out_name, owner->name, sizeof p->out_name);
     strlcpy(p->out_version, owner->version, sizeof p->out_version);
+    strlcpy(p->driver, owner->driver, sizeof p->driver);
     p->req.fault[sizeof p->req.fault - 1] = 0;
     if (!strncmp(p->req.fault, "out.", 4))
         call_driver(owner->name, BM_FAULT, p->req.fault);
@@ -934,6 +1235,8 @@ static void on_push(int rcvid, const bm_push_t *m, int scoid)
     argv[argc++] = owner->name;
     argv[argc++] = "--push";
     argv[argc++] = idbuf;
+    argv[argc++] = "--from";
+    argv[argc++] = p->out_version;
     if (m->flags & PUSH_NO_SHADOW)
         argv[argc++] = "--no-shadow";
     if (m->flags & PUSH_RELAX_OUTPUT)
@@ -987,6 +1290,78 @@ static void on_push(int rcvid, const bm_push_t *m, int scoid)
         emit(p, "chaos", "fault armed: %s", p->req.fault);
 }
 
+/* One line for people, one JSON line for the dashboard, and a warning if
+ * the new build busy-waits longer than the watch budget allows (shadow
+ * cannot fail a build for time, but it can see it coming). */
+static void report_coverage(push_t *p, int ok, const char *why)
+{
+    const baton_cover_t *c = &p->cover;
+    unsigned seen, declared;
+    baton_cover_count(c, &seen, &declared);
+    char ops[200], miss[200];
+    baton_cover_text(c, ops, sizeof ops, miss, sizeof miss);
+
+    /* ranges worth showing: the ones a need names, then written registers,
+     * then (if none) a few read ones */
+    int pick[BATON_COVER_REGS], np = 0;
+    for (uint32_t i = 0; i < c->nregs; i++) {
+        int needed = 0;
+        for (int k = 0; k < p->nneed; k++)
+            needed |= !strcmp(p->need[k].reg, c->reg[i].name);
+        if (needed || c->reg[i].nw)
+            pick[np++] = (int)i;
+    }
+    for (uint32_t i = 0; np == 0 && i < c->nregs; i++)
+        if (c->reg[i].nr && c->reg[i].unit[0] && np < 4)
+            pick[np++] = (int)i;
+
+    char rtxt[200] = "", json[900] = "";
+    size_t rl = 0, jl = 0;
+    for (int k = 0; k < np; k++) {
+        const baton_cover_reg_t *r = &c->reg[pick[k]];
+        int w = r->nw > 0;
+        uint32_t n = w ? r->nw : r->nr;
+        double lo = n ? baton_cover_value(r, w ? r->wmin : r->rmin) : 0;
+        double hi = n ? baton_cover_value(r, w ? r->wmax : r->rmax) : 0;
+        if (n && rl < sizeof rtxt)
+            rl += (size_t)snprintf(rtxt + rl, sizeof rtxt - rl, "; %s %s %.3g..%.3g%s%s", r->name,
+                                   w ? "written" : "read", lo, hi, r->unit[0] ? " " : "", r->unit);
+        if (jl < sizeof json)
+            jl += (size_t)snprintf(json + jl, sizeof json - jl,
+                                   "%s{\"reg\":\"%s\",\"kind\":\"%s\",\"lo\":%.6g,\"hi\":%.6g,"
+                                   "\"unit\":\"%s\",\"n\":%u}", k ? "," : "", r->name, w ? "w" : "r",
+                                   lo, hi, r->unit, n);
+    }
+    emit(p, "coverage", "coverage: %u of %u operations seen (%s)%s", seen, declared,
+         ops[0] ? ops : "none", rtxt);
+    if (p->wait_new_us > p->req.budget_us && p->req.budget_us)
+        emit(p, "warning", "%s busy-waits up to %u us in one %s (%s: %u us); the watch budget is %u us",
+             p->in_version, p->wait_new_us, op_name(p->wait_new_op), p->out_version,
+             p->wait_live_us, p->req.budget_us);
+
+    char need[160] = "";
+    size_t nl = 0;
+    for (int k = 0; k < p->nneed && nl < sizeof need; k++) {
+        char t[64];
+        baton_cover_need_text(&p->need[k], c, t, sizeof t);
+        nl += (size_t)snprintf(need + nl, sizeof need - nl, "%s%s", k ? ", " : "", t);
+    }
+    char eops[400], emiss[400], ewhy[400], eneed[320];
+    json_escape(eops, sizeof eops, ops);
+    json_escape(emiss, sizeof emiss, miss);
+    json_escape(ewhy, sizeof ewhy, ok ? "" : why);
+    json_escape(eneed, sizeof eneed, need);
+    char line[2400];
+    snprintf(line, sizeof line,
+             "{\"src\":\"batond\",\"type\":\"coverage\",\"push\":%u,\"t\":%u,\"path\":\"%s\","
+             "\"to\":\"%s\",\"seen\":%u,\"declared\":%u,\"ops\":\"%s\",\"missing\":\"%s\","
+             "\"ranges\":[%s],\"need\":\"%s\",\"ok\":%s,\"why\":\"%s\",\"wait_new_us\":%u,"
+             "\"budget_us\":%u}\n",
+             p->id, (uint32_t)(mono_ms() - t0_ms), p->req.path, p->in_version, seen, declared, eops,
+             emiss, json, eneed, ok ? "true" : "false", ewhy, p->wait_new_us, p->req.budget_us);
+    udp_send(line);
+}
+
 static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
 {
     bm_decision_t d;
@@ -1003,24 +1378,54 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
     p->diverged = m->diverged;
     p->t_last_report = now;
     d.budget_us = p->req.budget_us;
+    int shadowed = !(p->req.flags & PUSH_NO_SHADOW);
+    if (shadowed) {
+        p->cover = m->cover;
+        p->have_cover = 1;
+        p->wait_new_us = m->wait_new_us;
+        p->wait_live_us = m->wait_live_us;
+        p->wait_new_op = m->wait_new_op;
+    }
+    /* enough ops is not enough: the ops must also have reached what the
+     * policy (and the push) say a build has to be judged on */
+    char cwhy[200] = "";
+    int covered = 1;
+    int timed_out = now - p->t_shadow > p->req.shadow_ms;
+    if (shadowed && !m->diverged && (m->replayed >= p->req.shadow_min || timed_out))
+        covered = baton_cover_check(&m->cover, p->rule.min_coverage, p->need, p->nneed,
+                                    cwhy, sizeof cwhy) == 0;
 
     if (p->owner_lost) {
         d.decision = DECIDE_PROMOTE;
-    } else if (p->req.flags & PUSH_NO_SHADOW) {
+    } else if (!shadowed) {
         d.decision = DECIDE_GO;
     } else if (m->diverged) {
         d.decision = DECIDE_ABORT;
         snprintf(d.reason, sizeof d.reason, "%s", m->first_div);
-    } else if (m->replayed >= p->req.shadow_min) {
+    } else if (m->replayed >= p->req.shadow_min && covered) {
         d.decision = DECIDE_GO;
-    } else if (now - p->t_shadow > p->req.shadow_ms) {
+    } else if (timed_out) {
         d.decision = DECIDE_ABORT;
-        snprintf(d.reason, sizeof d.reason, "only %llu ops in %u ms; not enough traffic to judge",
-                 (unsigned long long)m->replayed, p->req.shadow_ms);
+        if (!covered)
+            snprintf(d.reason, sizeof d.reason, "not enough coverage in %u ms: %s",
+                     p->req.shadow_ms, cwhy);
+        else
+            snprintf(d.reason, sizeof d.reason, "only %llu ops in %u ms; not enough traffic to judge",
+                     (unsigned long long)m->replayed, p->req.shadow_ms);
     } else {
         d.decision = DECIDE_CONTINUE;
     }
     MsgReply(rcvid, EOK, &d, sizeof d);
+
+    if (shadowed && (d.decision == DECIDE_ABORT || d.decision == DECIDE_GO))
+        report_coverage(p, d.decision == DECIDE_GO || covered, cwhy);
+    if (d.decision == DECIDE_ABORT)
+        snprintf(p->reason, sizeof p->reason, "%s", d.reason);
+    if (d.decision == DECIDE_CONTINUE && !covered && now - p->t_cover_note >= 1000) {
+        p->t_cover_note = now;
+        emit(p, "coverage", "shadow: %llu ops, 0 diverged; waiting for coverage: %s",
+             (unsigned long long)m->replayed, cwhy);
+    }
 
     if (d.decision == DECIDE_ABORT) {
         emit(p, "refused", "refused %s: %s", p->in_version, d.reason);
@@ -1056,6 +1461,7 @@ static void on_cutover(int rcvid, const bm_cutover_t *m, pid_t sender)
         in->role = E_OWNER;
     p->st = P_WATCH;
     p->t_cutover = mono_ms();
+    p->promoted = !!(m->flags & CUTOVER_PROMOTED);
     if (m->flags & CUTOVER_PROMOTED) {
         emit(p, "promote", "promoted: %s owns %s with the state it rebuilt by replay",
              p->in_version, p->req.path);
@@ -1090,8 +1496,13 @@ static void on_violation(int rcvid, const bm_violation_t *m, pid_t pid)
         p->worst_us = (uint32_t)us;
     emit(p, "budget", "budget miss: an op on %s took %d us (budget %u us)",
          p->req.path, us, p->req.budget_us);
-    if (p->violations >= p->req.max_violations)
+    if (p->violations >= p->req.max_violations) {
+        char why[sizeof p->reason];
+        snprintf(why, sizeof why, "budget miss: an op took %u us; the budget is %u us",
+                 p->worst_us, p->req.budget_us);
+        strlcpy(p->reason, why, sizeof p->reason);
         rollback(p, "over budget");
+    }
 }
 
 /* The incoming build is gone before it reported cutover. It may have
@@ -1244,6 +1655,8 @@ static void on_tick(void)
             p->t_last_report = now;
         } else if (p->st == P_RECOVER) {
             try_resume(p);
+        } else if (p->inc_pending && now - p->t_incident > 3000) {
+            incident_close(p);          /* the build never sent its recording */
         }
     }
     audit_flush(0);
@@ -1372,6 +1785,7 @@ int main(int argc, char **argv)
     timer_settime(tid, 0, &its, NULL);
 
     audit_open();
+    incidents_init();
     emit(NULL, "info", "batond ready on /dev/name/local/%s%s", BATOND_NAME,
          chaos_ok ? " (fault injection allowed)" : "");
     emit(NULL, audit_opened[0] == 'T' ? "error" : "audit", "audit log %s: %s", audit_path, audit_opened);
@@ -1412,6 +1826,7 @@ int main(int argc, char **argv)
         bm_wait_t          wait;
         bm_note_t          note;
         bm_violation_t     violation;
+        bm_incident_t      incident;
         uint8_t            raw[1024];
     } msg;
 
@@ -1458,6 +1873,7 @@ int main(int argc, char **argv)
         case BM_VIOLATION:     on_violation(rcvid, &msg.violation, info.pid); break;
         case BM_WAIT:          on_wait(rcvid, &msg.wait); break;
         case BM_LIST:          on_list(rcvid); break;
+        case BM_INCIDENT:      on_incident(rcvid, &msg.incident, info.pid); break;
         default:               MsgError(rcvid, ENOSYS); break;
         }
     }

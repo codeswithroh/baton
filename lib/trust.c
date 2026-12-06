@@ -549,6 +549,20 @@ int baton_policy_parse(baton_policy_t *p, const char *text, char *err, size_t er
                 PERR("line %d: run-as root is not least privilege; leave run-as out instead", line);
             strcpy(dst, v);
             cur->set |= grp ? BPOL_GROUP : BPOL_RUNAS;
+        } else if (!strcmp(k, "cover-range")) {
+            if (!(cur->set & BPOL_COVER))
+                cur->ncover = 0;        /* a section's ranges replace the default's */
+            if (cur->ncover == BATON_POLICY_COVER)
+                PERR("line %d: at most %d cover-range lines per section", line, BATON_POLICY_COVER);
+            if (baton_cover_need_parse(v, &cur->cover[cur->ncover]))
+                PERR("line %d: cover-range is REGISTER LOW HIGH, like cover-range FORCE -2 2", line);
+            cur->ncover++;
+            cur->set |= BPOL_COVER;
+        } else if (!strcmp(k, "min-coverage")) {
+            if (parse_u32(v, &u) || u > 100)
+                PERR("line %d: min-coverage is a percentage, 0 to 100", line);
+            cur->min_coverage = u;
+            cur->set |= BPOL_MINCOV;
         } else {
             static const struct { const char *k; size_t off; uint32_t bit; } nums[] = {
                 { "min-shadow-ops", offsetof(baton_rule_t, min_shadow_ops), BPOL_MINOPS },
@@ -592,6 +606,11 @@ void baton_policy_for(const baton_policy_t *p, const char *path, baton_rule_t *o
         if (r->set & BPOL_OPS)       out->shadow_ops = r->shadow_ops;
         if (r->set & BPOL_WATCH)     out->watch_ms = r->watch_ms;
         if (r->set & BPOL_BUDGET)    out->budget_us = r->budget_us;
+        if (r->set & BPOL_MINCOV)    out->min_coverage = r->min_coverage;
+        if (r->set & BPOL_COVER) {
+            out->ncover = r->ncover;
+            memcpy(out->cover, r->cover, sizeof out->cover);
+        }
         out->set |= r->set;
     }
 }
@@ -628,5 +647,12 @@ int baton_policy_describe(const baton_rule_t *r, char *out, size_t cap)
                      r->push_group[0] ? r->push_group : "(root only)",
                      r->run_as[0] ? r->run_as : "(any)", r->min_shadow_ops, r->min_watch_ms,
                      r->max_budget_us, r->allow_no_shadow ? "allowed" : "forbidden");
+    if (n >= 0 && (size_t)n < cap && r->min_coverage)
+        n += snprintf(out + n, cap - (size_t)n, ", coverage >= %u%%", r->min_coverage);
+    for (int i = 0; i < r->ncover && n >= 0 && (size_t)n < cap; i++) {
+        char t[64];
+        baton_cover_need_text(&r->cover[i], NULL, t, sizeof t);
+        n += snprintf(out + n, cap - (size_t)n, ", shadow must see %s", t);
+    }
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }
