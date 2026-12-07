@@ -336,3 +336,107 @@ control loop at 200 Hz. They describe Baton and the demo's software only.
 
 Staged rollout across two motors, dashboard design pass for 1920x1080,
 `make demo`.
+
+## Dec 7, 2026: Day 4, fleet and the show
+
+Numbers are from QNX 8.0 (aarch64) in QEMU on the Mac, fully emulated (TCG),
+control loops at 200 Hz. They describe Baton and the demo's software only.
+
+### Built
+
+- **Second pendulum.** `plant -n 2` simulates two independent cart-poles;
+  pole 1's registers sit 0x80 after pole 0's, its gusts come half a period
+  later, it starts leaning the other way. `plant1.stat`, `"pole"` in
+  telemetry, `nudge1` command, SIGUSR1 resets every pole. `balance` takes
+  `-i/-m/-k/-L`: loop 1 drives `/dev/imu1` + `/dev/motor1` and sets a 12 N
+  limit when it opens the motor. `demo.sh` starts both (`POLES=1` for one).
+  Checked on the host first that a 12 N limit still balances through the
+  gusts (1.3% of commands clipped over 120 s, max angle 0.075 rad).
+- **motor 2.1.0** (`MOTOR_VARIANT 6`, abi 3): keeps the limit under a new
+  state tag and its import drops the old one. Identical to 2.0.0 on a motor
+  at the default limit; wrong on `/dev/motor1`.
+- **Rollout planner** (`lib/rollout.c`, portable): canary first, then one at
+  a time; the first push not committed and healthy stops it; untouched paths
+  skipped; every path where the new build serves is reverted, newest first,
+  retried once, else reported `MIXED`; operator abort.
+- **`baton rollout BINARY PATH...`** `[--canary N] [--bake-ms MS]
+  [--revert-to BIN] [--health CMD]` plus push options. Preflight refuses to
+  start unless every path has one owner, nothing in flight, one driver, and a
+  build to go back to. Reverts use the policy's quickest allowed settings.
+  Each step is an audit note (`kind rollout`). Ctrl-C stops after the push
+  in flight and reverts. `cmd_push` was split into `push_opt`/`run_push`.
+- `target/health.sh` (pendulum up, loop alive), policy section
+  `[/dev/motor1]`, scenarios `rollout` and `rollout-bad`.
+- **Dashboard** (written by a subagent, checked here with gstack browse at
+  1920x1080): two pendulums, fleet cards per motor with rollout status, a
+  canary/rest/verdict stepper, owner-change animation, story order plant ->
+  drivers -> current upgrade -> verdict on one screen, scenario buttons
+  (`server.py --run TEMPLATE`, fixed allowlist, one run at a time,
+  cross-site POSTs refused), keys 1-6/N/R/F/?, demo mode with both rollouts.
+  Screenshot: [dashboard-rollout.png](dashboard-rollout.png).
+- **`make demo`** (`scripts/demo-up.sh`): builds if needed, boots the VM,
+  deploys, starts the demo and the dashboard, opens it.
+- `chaos.sh`: counts stray processes across every motor path (it counted
+  `/dev/motor1`'s driver as a stray), resets a fallen pole before the next
+  cell, and reports a fall in `out.quiesce:stall=600` instead of failing it
+  (see Known issues).
+
+### Verification
+
+- `make test`: 205 checks, 0 failed (was 149): 2.1.0 accepted at the default
+  limit, refused at 12 N, 2.0.0 accepted at 12 N, 2.1.0 -> 1.0.0 revert
+  clean, the promotion check catching the dropped limit; rollout planner:
+  all commit, canary refused, second refused, live failure with revert order,
+  retry then stuck, failed-with-either-build-serving, abort, bad plans.
+- `docker/qnx.sh make qnx ARCH=aarch64le` (`-Werror`): clean.
+- **rollout-bad**: 4 of 4 runs ended exactly as designed (exit 3): canary
+  `/dev/motor0` committed 2.1.0, `/dev/motor1` refused in shadow (write #438,
+  #11 and #18 in the runs where it was read; replay: "FORCE: live wrote
+  -12 N, 2.1.0 wrote -20 N"), canary pushed back. Two runs were started from
+  the dashboard key.
+- **rollout**: committed on 2 paths in 2 of 4 runs. The other two were
+  stopped by emulator stalls of 8,011 us and 11,157 us against a 2,000 us
+  budget: once on the canary (nothing changed, exit 2), once on
+  `/dev/motor1` (canary reverted, exit 3). Both are the planned failure
+  handling working on real misses.
+- `good` committed 1 of 4 at the 500 us budget (misses 654-6,000 us). With
+  `POLES=1` also 1 of 4 (589-668 us), so the second pendulum is not the
+  cause; it is the Day 3 issue (Mac load average 4-7). `bad` refused,
+  `slow` rolled back on a 2,004 us op, `crash` resumed by the standby.
+- **Soak 20**: 20 of 20 committed in 61 s; clients held median 569 us, p95
+  1,410 us, worst 1,745 us; 0 motor errors, same pid. (Soak 100 is Day 5.)
+- **Chaos matrix: 17 of 17** (88 s) with both pendulums, after the
+  chaos.sh fixes. The first run was 0 of 17 (stray count) and the second
+  13 of 17 (the quiesce-stall cell dropped pole 0, and the next three cells
+  were refused for lack of traffic while it lay at the end stop).
+- `make demo` from a stopped VM: dashboard live in 25 s; then `rollout`
+  (committed on 2 paths), `rollout-bad` (exit 3) and `bad` (refused) on the
+  fresh boot, both loops 0 motor errors, 0 falls.
+- Pendulum 1 never fell in any run. Pendulum 0 fell only in the chaos cell
+  below.
+
+### Known issues
+
+- `out.quiesce:stall=600` freezes the actuator for 600 ms (the running build
+  hangs while holding the client). Day 3's plant, built from git, also drops
+  the pole in this cell (1 of 3). Cause: the coverage policy makes shadow
+  wait for traffic past 2.5 N, so the handoff starts right after a gust. A
+  fix inside Baton would be a "quiet moment" rule (hand over only when recent
+  commands are small); not done.
+- `good` at 500 us stays flaky on this loaded Mac (see Day 3).
+- A long incident report squeezes the Timeline panel to its header at
+  1920x1080.
+- The dashboard's incident pole angle needs the page open at the time (Day 3).
+- Rollout runs in the CLI; a CLI killed with SIGKILL leaves the fleet as it
+  was at that moment (the audit notes show where).
+
+### Needs Rohit
+
+- Same budget decision as Day 3 for recording `good` on TCG.
+- Optional: `ANTHROPIC_API_KEY` for the Claude-written incident summary.
+
+### Tomorrow (Day 5)
+
+Full regression (every scenario, chaos matrix, soak 100), codelab snippets,
+README hero image and architecture diagram, `docs/VIDEO.md`. Consider the
+quiet-moment handoff rule and the Timeline squeeze.

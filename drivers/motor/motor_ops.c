@@ -1,5 +1,5 @@
 /*
- * Motor driver logic. One source, five builds (MOTOR_VARIANT):
+ * Motor driver logic. One source, six builds (MOTOR_VARIANT):
  *
  *   1  1.0.0        the build running in the field (state abi 1)
  *   2  2.0.0        good upgrade: adds a slew limiter (DCMD_MOTOR_SET_SLEW)
@@ -13,6 +13,13 @@
  *   5  2.0.3-crash  regression: dereferences a stale pointer after 1500
  *                   commands. Push it with --no-shadow to see the crash
  *                   rollback.
+ *   6  2.1.0        regression in a state migration: 2.1.0 keeps the force
+ *                   limit under a new tag (T_LIMIT_V2) and its import forgot
+ *                   the old one, so a device whose limit was changed from
+ *                   the default comes back at 20 N after the handoff. On a
+ *                   motor at the default limit it is identical to 2.0.0, so
+ *                   a canary on such a motor passes; on /dev/motor1 (12 N)
+ *                   shadow refuses it. The staged-rollout demo.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -41,6 +48,9 @@
 #elif MOTOR_VARIANT == 5
 #define MOTOR_VERSION "2.0.3-crash"
 #define MOTOR_ABI 2
+#elif MOTOR_VARIANT == 6
+#define MOTOR_VERSION "2.1.0"
+#define MOTOR_ABI 3
 #else
 #error "unknown MOTOR_VARIANT"
 #endif
@@ -60,7 +70,7 @@ typedef struct motor_ocb {
     uint32_t writes;
 } motor_ocb_t;
 
-enum { T_ENABLED = 1, T_LIMIT, T_WRITES, T_CLAMPS, T_LAST, T_SLEW };
+enum { T_ENABLED = 1, T_LIMIT, T_WRITES, T_CLAMPS, T_LAST, T_SLEW, T_LIMIT_V2 };
 
 static int motor_init(void *vs, baton_dev_t *dev)
 {
@@ -227,6 +237,9 @@ static int motor_export(const void *vs, baton_tlv_w *w)
 #if MOTOR_ABI >= 2
     baton_tlv_put_i32(w, T_SLEW, s->slew_mN);
 #endif
+#if MOTOR_ABI >= 3
+    baton_tlv_put_i32(w, T_LIMIT_V2, s->limit_mN);
+#endif
     return 0;
 }
 
@@ -242,7 +255,12 @@ static int motor_import(void *vs, baton_tlv_r *r, uint32_t from_abi)
     while ((rc = baton_tlv_next(r, &tag, &v, &len)) == 1) {
         switch (tag) {
         case T_ENABLED: baton_tlv_u32(v, len, &s->enabled); break;
+#if MOTOR_ABI >= 3
+        case T_LIMIT_V2: baton_tlv_i32(v, len, &s->limit_mN); break;
+        case T_LIMIT:   break;          /* BUG: older state's limit is dropped */
+#else
         case T_LIMIT:   baton_tlv_i32(v, len, &s->limit_mN); break;
+#endif
         case T_WRITES:  baton_tlv_u32(v, len, &s->writes); break;
         case T_CLAMPS:  baton_tlv_u32(v, len, &s->clamps); break;
         case T_LAST:    baton_tlv_i32(v, len, &s->last_mN); break;

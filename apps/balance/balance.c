@@ -16,7 +16,14 @@
  *   pid cycles late io_errors imu_err motor_err reopens
  *
  * usage: balance [-t HOST:PORT] [-n SECONDS] [-p PRIORITY] [-r HZ]
+ *                [-i IMU] [-m MOTOR] [-k ID] [-L LIMIT_MN]
  *   -r  loop rate (default 1000); lower it on slow emulated targets
+ *   -i  sensor device (default /dev/imu0)
+ *   -m  motor device (default /dev/motor0)
+ *   -k  loop id for telemetry and the stat file: id 0 writes balance.stat,
+ *       id N writes balanceN.stat (default 0)
+ *   -L  set the motor's force limit (mN) with DCMD_MOTOR_SET_LIMIT when the
+ *       motor is opened; for a smaller actuator (default: leave it)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -42,6 +49,9 @@
 #include "../../drivers/motor/motor.h"
 
 static long PERIOD_US = 1000;
+static const char *imu_path = "/dev/imu0";
+static const char *motor_path = "/dev/motor0";
+static int32_t limit_mN;            /* 0: leave the driver's limit alone */
 
 static volatile sig_atomic_t stop;
 static void on_signal(int s) { (void)s; stop = 1; }
@@ -54,11 +64,12 @@ static int server_gone(int err)
 
 static int open_motor(void)
 {
-    int fd = open("/dev/motor0", O_RDWR);
+    int fd = open(motor_path, O_RDWR);
     if (fd < 0)
         return -1;
     int32_t one = 1;
-    if (devctl(fd, DCMD_MOTOR_ENABLE, &one, sizeof one, NULL) != EOK) {
+    if ((limit_mN > 0 && devctl(fd, DCMD_MOTOR_SET_LIMIT, &limit_mN, sizeof limit_mN, NULL) != EOK) ||
+        devctl(fd, DCMD_MOTOR_ENABLE, &one, sizeof one, NULL) != EOK) {
         close(fd);
         return -1;
     }
@@ -67,10 +78,10 @@ static int open_motor(void)
 
 int main(int argc, char **argv)
 {
-    int udp = -1, opt, prio = 50;
+    int udp = -1, opt, prio = 50, id = 0;
     long seconds = 0;
     struct sockaddr_in to;
-    while ((opt = getopt(argc, argv, "t:n:p:r:")) != -1) {
+    while ((opt = getopt(argc, argv, "t:n:p:r:i:m:k:L:")) != -1) {
         if (opt == 't') {
             char host[64];
             strncpy(host, optarg, sizeof host - 1);
@@ -90,18 +101,31 @@ int main(int argc, char **argv)
             prio = atoi(optarg);
         } else if (opt == 'r' && atoi(optarg) >= 10 && atoi(optarg) <= 10000) {
             PERIOD_US = 1000000L / atoi(optarg);
+        } else if (opt == 'i') {
+            imu_path = optarg;
+        } else if (opt == 'm') {
+            motor_path = optarg;
+        } else if (opt == 'k' && atoi(optarg) >= 0 && atoi(optarg) <= 9) {
+            id = atoi(optarg);
+        } else if (opt == 'L' && atoi(optarg) > 0) {
+            limit_mN = atoi(optarg);
         }
     }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
-    int imu = open("/dev/imu0", O_RDONLY);
+    int imu = open(imu_path, O_RDONLY);
     int motor = open_motor();
     if (imu < 0 || motor < 0) {
-        perror("balance: open and enable /dev/imu0, /dev/motor0");
+        fprintf(stderr, "balance: open and enable %s, %s: %s\n", imu_path, motor_path, strerror(errno));
         return 1;
     }
-    int stat_fd = open("/dev/shmem/balance.stat", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    char stat_path[64];
+    if (id)
+        snprintf(stat_path, sizeof stat_path, "/dev/shmem/balance%d.stat", id);
+    else
+        strlcpy(stat_path, "/dev/shmem/balance.stat", sizeof stat_path);
+    int stat_fd = open(stat_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     uint64_t reopens = 0;
 
     struct sched_param sp = { .sched_priority = prio };
@@ -124,7 +148,8 @@ int main(int argc, char **argv)
     uint64_t release = 0;
     int32_t force = 0;
 
-    printf("balance: running at %ld Hz, priority %d\n", 1000000L / PERIOD_US, prio);
+    printf("balance %d: %s -> %s at %ld Hz, priority %d\n", id, imu_path, motor_path,
+           1000000L / PERIOD_US, prio);
     fflush(stdout);
 
     while (!stop) {
@@ -138,7 +163,7 @@ int main(int argc, char **argv)
 
         if (motor < 0 && (motor = open_motor()) >= 0)
             reopens++;
-        if (imu < 0 && (imu = open("/dev/imu0", O_RDONLY)) >= 0)
+        if (imu < 0 && (imu = open(imu_path, O_RDONLY)) >= 0)
             reopens++;
         imu_sample_t s;
         if (imu >= 0 && read(imu, &s, sizeof s) == (ssize_t)sizeof s) {
@@ -167,11 +192,12 @@ int main(int argc, char **argv)
 
         if (udp >= 0 && cycles - last_report >= (uint64_t)(20000 / PERIOD_US + 1)) {
             last_report = cycles;
-            char line[200];
+            char line[256];
             int n = snprintf(line, sizeof line,
-                             "{\"src\":\"balance\",\"cycles\":%llu,\"misses\":%llu,\"errors\":%llu,"
-                             "\"imu_err\":%llu,\"motor_err\":%llu,\"errno\":%d,\"force_mN\":%d}\n",
-                             (unsigned long long)cycles, (unsigned long long)misses,
+                             "{\"src\":\"balance\",\"id\":%d,\"cycles\":%llu,\"misses\":%llu,"
+                             "\"errors\":%llu,\"imu_err\":%llu,\"motor_err\":%llu,\"errno\":%d,"
+                             "\"force_mN\":%d}\n",
+                             id, (unsigned long long)cycles, (unsigned long long)misses,
                              (unsigned long long)io_errors, (unsigned long long)imu_err,
                              (unsigned long long)motor_err, last_errno, force);
             sendto(udp, line, (size_t)n, 0, (struct sockaddr *)&to, sizeof to);
@@ -192,7 +218,7 @@ int main(int argc, char **argv)
     int32_t zero = 0;
     if (motor >= 0)
         devctl(motor, DCMD_MOTOR_ENABLE, &zero, sizeof zero, NULL);
-    printf("balance: %llu cycles, %llu late, %llu I/O errors\n",
-           (unsigned long long)cycles, (unsigned long long)misses, (unsigned long long)io_errors);
+    printf("balance %d: %llu cycles, %llu late, %llu I/O errors\n",
+           id, (unsigned long long)cycles, (unsigned long long)misses, (unsigned long long)io_errors);
     return 0;
 }

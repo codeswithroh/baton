@@ -31,15 +31,17 @@ deploy)
     [ -f "$REPO/build/keys/baton-release.key" ] ||
         "$hb" keygen "$REPO/build/keys" baton-release
     "$hb" sign "$REPO/build/keys/baton-release.key" "$b/motor-1.0.0" "$b/motor-2.0.0" \
-        "$b/motor-2.0.1-bad" "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/imu" >/dev/null
+        "$b/motor-2.0.1-bad" "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/motor-2.1.0" \
+        "$b/imu" >/dev/null
     # shellcheck disable=SC2086
     ssh $OPTS -p "$PORT" root@127.0.0.1 "mkdir -p /data/baton; \
         slay -f -Q balance batond plant imu motor-1.0.0 motor-2.0.0 motor-2.0.1-bad \
-        motor-2.0.2-slow motor-2.0.3-crash 2>/dev/null; sleep 1; true"
+        motor-2.0.2-slow motor-2.0.3-crash motor-2.1.0 2>/dev/null; sleep 1; true"
     # shellcheck disable=SC2086
     scp $OPTS -P "$PORT" "$b/motor-1.0.0" "$b/motor-2.0.0" "$b/motor-2.0.1-bad" \
-        "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/imu" "$b/batond" "$b/baton" \
+        "$b/motor-2.0.2-slow" "$b/motor-2.0.3-crash" "$b/motor-2.1.0" "$b/imu" "$b/batond" "$b/baton" \
         "$b/plant" "$b/balance" "$REPO/target/demo.sh" "$REPO/target/scenario.sh" "$REPO/target/chaos.sh" \
+        "$REPO/target/health.sh" \
         "$b"/*.sig "$REPO/target/setup.sh" "$REPO/target/policy.conf" \
         "$REPO/build/keys/baton-release.pub" \
         root@127.0.0.1:/data/baton/

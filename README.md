@@ -114,6 +114,57 @@ late cycles.
 | `audit` | walks the audit chain, then an edited and a shortened copy | intact; both copies reported broken |
 | `replay` | the newest incident, replayed with the build that was pushed, then with 2.0.0 | same divergence, offline; 2.0.0 clean |
 | `coverage` | 2.0.0 with `--cover FORCE=-25..25` (the motor's limit is 20 N) | **refused**: shadow never saw forces that large |
+| `rollout` | `baton rollout` of 2.0.0 to `/dev/motor0` (canary) and `/dev/motor1` | canary watched 5 s, then the rest: **committed on 2 paths** |
+| `rollout-bad` | `baton rollout` of 2.1.0, whose state migration drops a non-default force limit | canary (20 N, the default) commits; `/dev/motor1` (12 N) **refused in shadow**; the canary is **pushed back** to its previous build |
+
+## Staged rollout
+
+The demo runs two pendulums. Each has its own sensor, motor and control loop:
+`/dev/motor0` is a 20 N motor, `/dev/motor1` a 12 N one (its loop sets that
+limit when it opens the device, so the limit is driver state).
+
+```
+$ baton rollout ./motor-2.1.0 /dev/motor0 /dev/motor1 --canary 1 --bake-ms 5000 --health ./health.sh
+== rollout plan 2.1.0: /dev/motor0 (canary), /dev/motor1
+== rollout push /dev/motor0 2.1.0: canary, watch 5000 ms
+   ...  committed: 2.1.0 is live on /dev/motor0 (0 budget misses in 5000 ms watch)
+== rollout ok /dev/motor0 2.1.0: committed
+== rollout push /dev/motor1 2.1.0: watch 5000 ms
+   ...  refused 2.1.0: write #438: register write differs
+== rollout fail /dev/motor1 2.1.0: refused; reverting 1 path
+== rollout revert /dev/motor0 1.0.0: from 2.1.0
+== rollout reverted /dev/motor0 1.0.0
+== rollout done 2.1.0: stopped; 1 path reverted, 1 untouched
+```
+
+1. **Preflight.** Every path must have exactly one owner and no upgrade in
+   flight, all must run the same driver, and there must be a build to go back
+   to (`DIR/DRIVER-VERSION` next to the new build, or `--revert-to`). If any
+   check fails, nothing is pushed.
+2. **Canary first.** The first `--canary N` paths are pushed with a watch
+   window of `--bake-ms` (the standby is held that long). The rest follow one
+   at a time. Each push is a normal push: signature, policy, shadow, watch.
+3. **Health.** With `--health CMD`, a committed path must also pass `CMD`
+   (`BATON_PATH` set). The demo's `health.sh` checks that the pendulum that
+   motor moves is up and its loop is running.
+4. **Stop and revert.** The first push that is not committed and healthy
+   stops the rollout. Paths not yet touched are skipped. Every path where the
+   new build serves is pushed back to the build it ran before, newest first,
+   with the quickest settings the policy allows. A revert that fails is
+   retried once; if it fails again the result is `MIXED` and names the path.
+   Ctrl-C stops the rollout the same way after the push in flight.
+5. **Record.** Every step is an audit-log note (`kind rollout`), so the
+   dashboard's fleet view and the audit chain both show it. Exit codes:
+   0 committed, 2 stopped with nothing changed, 3 stopped and reverted,
+   5 mixed.
+
+The decisions live in `lib/rollout.c` (portable, host-tested); the CLI only
+runs the pushes. 2.1.0's bug is a real class: it renamed the limit's state
+tag and its import forgot the old one. On a motor at the default limit it is
+identical to 2.0.0, so the canary passes. That is why a canary alone is not
+enough, and why the rest of the fleet still goes through shadow.
+
+![Staged rollout on the dashboard](docs/dashboard-rollout.png)
 
 ## Trust
 
@@ -228,6 +279,10 @@ On the host:
 python3 host/dashboard/server.py     # http://localhost:8080
 ```
 
+On a Mac with the QEMU VM set up (docs/BUILD.md), `make demo` does all of it:
+builds if needed, boots the VM, deploys, starts the demo and the dashboard
+with its scenario buttons (keys 1-6) wired to the VM, and opens the page.
+
 Host tests for the portable half (state encoding, shadow ring, record and
 replay, the control loop) need no QNX SDP:
 
@@ -269,6 +324,12 @@ control loop. None of it measures QNX itself or compares it with another OS.
   extra message hop until the client reopens the path.
 - One upgrade per path at a time; thread pools assume a handful of concurrent
   clients per driver.
+- `baton rollout` runs in the CLI. If the CLI itself is killed (not Ctrl-C),
+  the fleet can be left mixed; the audit notes show how far it got.
+- Shadow waits for traffic past the policy's force range, so a handoff tends
+  to start right after a disturbance. A running build that hangs at that
+  moment freezes the actuator for the hang (the chaos matrix's
+  `out.quiesce:stall=600` cell sometimes drops the pole).
 - No secpol policy ships yet: drivers drop root with `procmgr_ability()`,
   but the image is built with `--secpol=no`. `plant`, `balance` and batond
   run as root.

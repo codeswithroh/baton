@@ -17,6 +17,14 @@
 #   audit     verify the audit chain; then show that an edited
 #             copy and a shortened copy are both caught
 #
+# A fleet (demo.sh starts two pendulums: /dev/motor0 20 N, /dev/motor1 12 N):
+#   rollout      2.0.0 (or back to 1.0.0) on both motors: canary
+#                /dev/motor0 first, watched 5 s, then /dev/motor1   committed on 2 paths
+#   rollout-bad  2.1.0, whose state migration drops a non-default force
+#                limit: the canary (20 N, the default) commits,
+#                /dev/motor1 (12 N) is refused in shadow, and the
+#                canary is pushed back to the build it ran before   stopped; 1 reverted
+#
 # Failures explain themselves:
 #   replay    replay the newest divergence incident with the build that was pushed
 #             (same divergence, offline), then with 2.0.0 (clean)
@@ -93,6 +101,20 @@ replay)
 coverage)
     "$B" push $P "$D/motor-2.0.0" --cover FORCE=-25..25 --shadow-ops 300 --shadow-ms 4000
     ;;
+rollout|rollout-bad)
+    # 2000 us per op, not the policy's 500: the emulated (TCG) VM has single
+    # ops of 0.5-1 ms with no driver cause (see docs/DAILY-LOG.md, Dec 6), and
+    # a canary watched for 5 s would trip on them. Within the policy's 5000.
+    if [ "$1" = rollout-bad ]; then
+        v=2.1.0
+    elif [ "$("$B" ls | awk '$1 == "/dev/motor0" && $5 == "owner" { print $3 }')" = 2.0.0 ]; then
+        v=1.0.0
+    else
+        v=2.0.0
+    fi
+    "$B" rollout "$D/motor-$v" /dev/motor0 /dev/motor1 --canary 1 --bake-ms 5000 \
+        --budget-us 2000 --health "$D/health.sh"
+    ;;
 unsigned)
     t=/tmp/baton-unsigned; rm -rf $t; mkdir -p $t
     cp "$D/motor-2.0.0" $t/motor-2.0.0            # the binary without its .sig
@@ -128,7 +150,7 @@ audit)
     ;;
 *)
     echo "usage: $0 good | bad | slow | crash | soak [N] | unsigned | tampered | noshadow | intruder | audit"
-    echo "          | replay | coverage"
+    echo "          | replay | coverage | rollout | rollout-bad"
     exit 1
     ;;
 esac

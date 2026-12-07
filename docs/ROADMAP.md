@@ -94,7 +94,13 @@ code path (Baton cannot see which branch of a build the traffic reached).
    plain-language summary when `ANTHROPIC_API_KEY` is set on the host;
    a template summary otherwise.
 
-## Day 4 (Dec 7): Fleet and the show — TODO
+## Day 4 (Dec 7): Fleet and the show — DONE
+
+Done; see docs/DAILY-LOG.md. Changed from the plan: two pendulums (each
+with its own IMU, motor and loop), not one plant with two actuators, so a
+fleet member can differ (12 N vs 20 N). The rollout runs in the CLI, not in
+batond (every step is still an audit note); a CLI killed outright can leave
+the fleet mixed.
 
 1. **Staged rollout.** Two motors (`/dev/motor0`, `/dev/motor1`, a
    two-actuator plant or two pendulums) plus the IMU. `baton rollout` upgrades

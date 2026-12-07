@@ -62,7 +62,8 @@ CLT="/Applications/QNX Software Center.app/Contents/Eclipse/qnxsoftwarecenter_cl
 brew install qemu
 ```
 
-Then:
+Then `make demo` does the rest in one step (build if needed, boot, deploy,
+start the demo and the dashboard, open it). By hand:
 
 ```sh
 docker/qnx.sh make qnx ARCH=aarch64le   # build with qcc in the Linux container
@@ -125,6 +126,16 @@ dashboard destination:
 /data/baton/scenario.sh soak 20   # twenty upgrades in a row
 /data/baton/scenario.sh replay    # replay the newest incident offline
 /data/baton/scenario.sh coverage  # refused: shadow never saw +-25 N
+/data/baton/scenario.sh rollout   # both motors, canary first: committed
+/data/baton/scenario.sh rollout-bad  # canary commits, motor1 refused, canary reverted
+```
+
+The dashboard's scenario buttons need `--run`, a command template with `{}`
+for the scenario name (only names from a fixed list are accepted):
+
+```sh
+python3 host/dashboard/server.py --plant 127.0.0.1:7778 \
+    --run "scripts/vm.sh ssh 'cd /data/baton; sh ./scenario.sh {}'"
 ```
 
 Refused and rolled-back pushes leave incidents: `baton incidents` lists them,

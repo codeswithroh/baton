@@ -24,9 +24,10 @@
  * sources the target runs) */
 extern const baton_driver_t imu_driver;
 extern const baton_driver_t motor_driver_v1, motor_driver_v2, motor_driver_v3,
-                            motor_driver_v4;
+                            motor_driver_v4, motor_driver_v6;
 static const baton_driver_t *const builds[] = {
-    &motor_driver_v1, &motor_driver_v2, &motor_driver_v3, &motor_driver_v4, &imu_driver,
+    &motor_driver_v1, &motor_driver_v2, &motor_driver_v3, &motor_driver_v4, &motor_driver_v6,
+    &imu_driver,
 };
 
 static int cmd_replay(int argc, char **argv)

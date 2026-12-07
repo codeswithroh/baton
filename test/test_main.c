@@ -19,10 +19,11 @@
 
 extern const baton_driver_t imu_driver;
 extern const baton_driver_t motor_driver_v1, motor_driver_v2, motor_driver_v3,
-                            motor_driver_v4;
+                            motor_driver_v4, motor_driver_v6;
 
 int test_failures, test_checks;
 void test_trust(void);
+void test_rollout(void);
 
 #define CHECK(cond, ...) do {                                         \
     test_checks++;                                                         \
@@ -207,6 +208,11 @@ typedef struct shadow_result {
     int promote_ok;     /* the shadow's export equals the live state */
 } shadow_result_t;
 
+/* A limit set before the snapshot (0: leave the default and change it to
+ * 18 N mid-shadow instead), for state-migration bugs that need a device
+ * whose state is not the default. */
+static int32_t shadow_pre_limit_mN;
+
 /* Run the live build for `cycles` with the pendulum disturbed, snapshot it
  * after `snap_at` cycles, and replay everything after the snapshot through
  * `candidate`. */
@@ -222,6 +228,12 @@ static shadow_result_t run_shadow(const baton_driver_t *live, const baton_driver
     rig_init(&r, live, th0, NULL);
     uint8_t snap[BATON_STATE_MAX];
     size_t snap_len = 0;
+    if (shadow_pre_limit_mN) {
+        size_t out = 0;
+        baton_rec_t rec;
+        baton_run_devctl(live, r.motor_state, r.motor_ocb, &r.motor_dev, 7, DCMD_MOTOR_SET_LIMIT,
+                         &shadow_pre_limit_mN, sizeof shadow_pre_limit_mN, NULL, &out, &rec);
+    }
 
     for (int t = 0; t < cycles; t++) {
         if (t == snap_at) {
@@ -235,7 +247,7 @@ static shadow_result_t run_shadow(const baton_driver_t *live, const baton_driver
         rig_cycle(&r);
         if (t == snap_at + 300)
             r.pole.thd += 0.8;          /* someone taps the pendulum */
-        if (t == snap_at + 100) {
+        if (t == snap_at + 100 && !shadow_pre_limit_mN) {
             /* a client changes the limit mid-shadow */
             int32_t lim = 18000;
             size_t out = 0;
@@ -311,6 +323,34 @@ static void test_shadow(void)
     printf("shadow 1.0.0 -> 2.0.2-slow (timing bug): shadow cannot see it\n");
     s = run_shadow(&motor_driver_v1, &motor_driver_v4, 3000, 500, 0.12);
     CHECK(s.diverged == 0, "slow build diverged: %s", s.first);
+}
+
+/* 2.1.0's import drops the limit of older state: invisible on a motor at
+ * the default limit (the canary), refused on one set to 12 N. */
+static void test_migration_bug(void)
+{
+    printf("shadow 1.0.0 -> 2.1.0, motor at the default limit: accept (the canary passes)\n");
+    shadow_result_t s = run_shadow(&motor_driver_v1, &motor_driver_v6, 3000, 500, 0.12);
+    CHECK(s.replayed > 2000 && s.diverged == 0, "diverged %llu: %s",
+          (unsigned long long)s.diverged, s.first);
+    /* the limit changed to 18 N mid-shadow: 2.1.0 tracks it while replaying,
+     * but importing the live state would drop it again */
+    CHECK(!s.promote_ok, "promotion check missed the dropped limit");
+
+    printf("shadow 1.0.0 -> 2.1.0, motor limited to 12 N: refuse\n");
+    shadow_pre_limit_mN = 12000;
+    s = run_shadow(&motor_driver_v1, &motor_driver_v6, 3000, 500, 0.12);
+    CHECK(s.diverged > 0 && strstr(s.first, "register write differs"), "not caught: %s", s.first);
+    printf("    first divergence: %s\n", s.first);
+
+    printf("shadow 1.0.0 -> 2.0.0, motor limited to 12 N: accept (the limit migrates)\n");
+    s = run_shadow(&motor_driver_v1, &motor_driver_v2, 3000, 500, 0.12);
+    CHECK(s.diverged == 0 && s.promote_ok, "2.0.0 diverged: %s", s.first);
+
+    printf("shadow 2.1.0 -> 1.0.0 (the rollout's revert), 12 N: accept\n");
+    s = run_shadow(&motor_driver_v6, &motor_driver_v1, 3000, 500, 0.12);
+    CHECK(s.diverged == 0 && s.promote_ok, "revert diverged: %s", s.first);
+    shadow_pre_limit_mN = 0;
 }
 
 static void test_imu_shadow(void)
@@ -625,12 +665,14 @@ int main(void)
     test_balance();
     test_bad_build_drops_pendulum();
     test_shadow();
+    test_migration_bug();
     test_imu_shadow();
     test_imu_stalled_writer();
     test_snapshot_abi();
     test_fault_spec();
     test_flight();
     test_trust();
+    test_rollout();
     printf("\n%d checks, %d failed\n", test_checks, test_failures);
     return test_failures ? 1 : 0;
 }
