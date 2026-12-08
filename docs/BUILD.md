@@ -177,6 +177,28 @@ Each cell is `baton push ... --fault in.<step>:<kill|stall=MS>` (or `out.`),
 see the table at the top of `target/chaos.sh`. Results also appear live on
 the dashboard.
 
+### Full regression (from the Mac)
+
+With the demo running on the VM (without `CHAOS=1`):
+
+```sh
+scripts/regress.sh            # every scenario, then soak 100 (about 7 min)
+SOAK=20 scripts/regress.sh    # a shorter soak
+```
+
+It prints one row per scenario (expected result, actual result, tries) and
+checks that both control loops kept their process with 0 motor and sensor
+errors and no falls. `good` and `rollout` get up to 3 tries (`TRIES`),
+because a host stall on the emulated VM can make an op miss its budget; the
+table shows how many they needed. Exit 0 only if everything passed. Full
+output goes to `build/regress.log`.
+
+### Codelab
+
+`make qnx` also builds the codelab's program, `build/<arch>/counter`.
+Copy it to the target and follow section 6 of
+[codelab/live-upgrade-a-resource-manager.md](codelab/live-upgrade-a-resource-manager.md).
+
 ## Troubleshooting
 
 - **`resmgr_attach(/dev/motor0): Operation not permitted`**: run as root.

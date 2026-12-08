@@ -47,6 +47,7 @@ $(HOSTOUT)/baton: cli/host_main.c cli/offline.c cli/offline.h lib/core.c lib/fli
 .PHONY: test host-tools
 test: $(HOSTOUT)/test_baton $(HOSTOUT)/baton
 	./$(HOSTOUT)/test_baton
+	docs/codelab/check.sh
 
 host-tools: $(HOSTOUT)/baton
 
@@ -63,7 +64,11 @@ QNX_BINS := $(OUT)/motor-1.0.0 $(OUT)/motor-2.0.0 $(OUT)/motor-2.0.1-bad \
             $(OUT)/imu $(OUT)/batond $(OUT)/baton $(OUT)/plant $(OUT)/balance
 
 .PHONY: qnx
-qnx: $(QNX_BINS)
+qnx: $(QNX_BINS) $(OUT)/counter
+
+# the codelab's program (docs/codelab), built with the same -Werror flags
+$(OUT)/counter: docs/codelab/counter/counter.c | $(OUT)
+	$(QCC) $(QFLAGS) docs/codelab/counter/counter.c -o $@
 
 $(OUT):
 	mkdir -p $@

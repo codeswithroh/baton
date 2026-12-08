@@ -440,3 +440,92 @@ control loops at 200 Hz. They describe Baton and the demo's software only.
 Full regression (every scenario, chaos matrix, soak 100), codelab snippets,
 README hero image and architecture diagram, `docs/VIDEO.md`. Consider the
 quiet-moment handoff rule and the Timeline squeeze.
+
+## Dec 8 (Day 5): Ship quality
+
+### Built
+
+- **`scripts/regress.sh`**: the full regression from the Mac in one command.
+  Runs all 13 scenarios against their expected result, then `soak N`
+  (default 100), then checks both control loops: same pid, 0 motor errors,
+  0 sensor errors, 0 falls. `good` and `rollout` get up to 3 tries
+  (`TRIES`) because an emulator stall can make an op miss its budget; the
+  table shows how many tries they needed. Documented in docs/BUILD.md.
+- **Codelab made real.** The old codelab was fragments that would not have
+  worked as written: `io_read` returned data on every read (so `cat` never
+  ends), section 6 called `--takeover` with no code behind it, the request
+  message had no type, and `pidin -p counter` was a guess. Now
+  `docs/codelab/counter/counter.c` is one complete program (takeover thread,
+  request and handoff messages, one line per open), built by `make qnx` with
+  `-Werror`, and `docs/codelab/check.sh` (run by `make test`) checks that
+  every C snippet in the codelab is copied from it. Section 6 shows the real
+  output from the VM, including the lesson it teaches: an fd opened on build
+  1 still works but build 1 keeps its own copy of the count (it printed 3
+  twice), which is why Baton relays.
+- **README**: hero screenshot (`docs/hero.png`, 1920x1080, a committed push,
+  a refused incident and the 17/17 chaos matrix on one screen), a
+  "Try it in 60 seconds" section (`make demo`, then keys or three
+  scenario commands), an architecture diagram (`docs/architecture.svg`,
+  checked rendered with gstack browse), a Codelab section, Dec 8 numbers.
+- **`docs/SUBMISSION.md`**: what it does now covers trust, incidents,
+  rollout and chaos; a numbers table from today; video section points to
+  VIDEO.md.
+- **`docs/VIDEO.md`**: 10 scenes, 2:50, each with time, length, screen, the
+  key or command, and the voice line; a pre-recording checklist; numbers to
+  quote; the open budget decision.
+- **Dashboard**: the Timeline squeeze (Day 4 known issue) is fixed. At
+  1920x1080 a long incident report now scrolls inside its panel (max 62% of
+  the column) and the Timeline keeps at least 150 px (measured 170 px with a
+  full incident report, Trust 186 px). No console errors.
+
+### Verification
+
+- `make test`: 205 checks, 0 failed; codelab 7 of 7 C snippets match.
+- `docker/qnx.sh make -B qnx ARCH=aarch64le` (`-Werror`): clean, including
+  the codelab's `counter`.
+- Codelab on the VM: build 1 printed `1`, `2`; build 2 took over "at 2" and
+  printed `3`, `4`; the fd held on build 1 printed `3 (pid of build 1)`.
+- **Scenarios, first pass by hand**: all 11 ended as designed, `good`
+  committed first try.
+- **`scripts/regress.sh` (soak 100)**: PASS in 413 s. 13 of 13 scenarios;
+  `good` needed 2 tries (try 1 rolled back on one 808 us op against the
+  500 us budget, which is the designed behaviour); `rollout` committed on 2
+  paths first try; `rollout-bad` stopped with 1 path reverted, 1 untouched.
+  **Soak 100: 100 of 100 committed in 301 s**, clients held median 382 us,
+  p95 806 us, worst 1,714 us; mean parts snapshot 36 + state 381 + detach 2
+  + re-bind 31 us. Both loops: pid unchanged, 81,670 / 81,640 cycles,
+  331 / 354 late, 0 motor errors, 0 imu errors, 0 falls.
+- **Chaos matrix: 17 of 17** in 83 s (`CHAOS=1` demo). `out.quiesce:stall=600`
+  did not drop the pole this time. Saved to docs/chaos-matrix.md.
+- **`SOAK=5 scripts/regress.sh`** after the doc and script changes: PASS in
+  112 s, every scenario first try, 0 errors, 0 falls.
+- Dashboard at 1920x1080 with gstack browse: no console errors; hero saved.
+
+### Known issues
+
+- `good` at the 500 us budget can still miss on this loaded Mac (1 of 2
+  today, load average 7-9). Baton handles it correctly; it matters only for
+  recording.
+- `out.quiesce:stall=600` can drop pole 0 (did not today); the quiet-moment
+  rule is still not built.
+- The incident's "pole angle then" shows "—" unless the page was open at the
+  time (Day 3).
+- Old builds that relay for the balance loop stay alive until it closes its
+  fd, so the fleet card lists one or two RELAY rows after many upgrades.
+  By design, but it can look odd on camera.
+
+### Needs Rohit
+
+- OK to open the codelab PR to github.com/qnx/codelabs (ready:
+  `docs/codelab/`).
+- Budget choice for recording `good` (see docs/VIDEO.md, "Open decision").
+- Record the video (Dec 10) and fill in the Devpost form from
+  docs/SUBMISSION.md.
+- Optional: `ANTHROPIC_API_KEY` for the Claude-written incident summary.
+
+### Tomorrow (Dec 9, buffer)
+
+Nothing from today's regression needs fixing. Candidates: the quiet-moment
+handoff rule, the incident angle without the page open, a cleaner look for
+the relay rows on the fleet cards. Rerun `scripts/regress.sh` and
+`chaos.sh` after any change.

@@ -113,7 +113,13 @@ the fleet mixed.
 3. **One-command demo.** `make demo` boots the VM if needed, deploys,
    starts the dashboard and opens it.
 
-## Day 5 (Dec 8): Ship quality — TODO
+## Day 5 (Dec 8): Ship quality — DONE
+
+Done; see docs/DAILY-LOG.md. Nothing cut. The codelab PR is not opened
+(needs Rohit's OK). Changed from the plan: the codelab's snippets now come
+from one complete program, `docs/codelab/counter/counter.c`, which `make qnx`
+builds and `make test` checks the snippets against; the regression is a
+script (`scripts/regress.sh`) so Dec 9 can rerun it in one command.
 
 1. Full regression on QNX: every scenario, chaos matrix, soak 100.
 2. Codelab: every snippet compiles with qcc and runs in the VM; ready as a PR

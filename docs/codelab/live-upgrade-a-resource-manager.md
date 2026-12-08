@@ -1,6 +1,6 @@
 # Live-upgrade a QNX resource manager
 
-**Duration:** 40 minutes · **QNX:** SDP 8.0 · **Target:** QEMU x86_64 or Raspberry Pi 5
+**Duration:** 30 minutes · **QNX:** SDP 8.0 · **Target:** QEMU (aarch64 or x86_64) or Raspberry Pi 5 · tested on QNX 8.0 in QEMU aarch64
 
 On most operating systems, replacing a device driver means stopping everything
 that uses it. On QNX a driver is a process that owns a name in the pathname
@@ -29,11 +29,13 @@ mkdir counter && cd counter
 
 ## 2. A resource manager with state
 
-`counter.c` serves `/dev/counter`. Every `read()` returns the next number.
+`counter.c` serves `/dev/counter`. Each open returns the next number.
 The number is the state we must not lose.
 
 ```c
 #include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,18 +56,36 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     int st = iofunc_read_verify(ctp, msg, ocb, NULL);
     if (st != EOK)
         return st;
+    if (ocb->offset > 0) {                /* one line per open, then EOF */
+        MsgReply(ctp->rcvid, 0, NULL, 0);
+        return _RESMGR_NOREPLY;
+    }
     char line[32];
     int n = snprintf(line, sizeof line, "%u (pid %d)\n", ++count, getpid());
+    if ((size_t)n > msg->i.nbytes)
+        n = (int)msg->i.nbytes;
+    ocb->offset += n;
     MsgReply(ctp->rcvid, n, line, n);
     return _RESMGR_NOREPLY;
 }
 ```
 
+Each open gets one line, then end-of-file, so `cat` stops. The full
+program, with `main()`, is [`counter/counter.c`](counter/counter.c); every
+snippet here is copied from it.
+
 Run it and read from it twice:
 
 ```sh
+qcc -Vgcc_ntoaarch64le -Wall -Wextra -Werror counter.c -o counter   # -Vgcc_ntox86_64 for x86_64
+# copy it to the target, then on the target as root:
 ./counter &
 cat /dev/counter; cat /dev/counter
+```
+
+```
+1 (pid 15171622)
+2 (pid 15171622)
 ```
 
 ## 3. Two owners of one path
@@ -90,8 +110,8 @@ static int attach_path(void)
 }
 ```
 
-Start a second copy and `cat /dev/counter` again. New opens now reach the
-newer process. Nothing told the first one to stop. **This is the hook that
+If you start a second plain copy and `cat /dev/counter` again, new opens reach the newer
+process. Nothing told the first one to stop. **This is the hook that
 makes a live upgrade possible.** It's also the trap: the new copy started
 from zero. Next, we move the state across.
 
@@ -104,11 +124,14 @@ receive loop as the client I/O, so the handoff is serialized with
 
 ```c
 #define MSG_HANDOFF 0x5B00          /* above _IO_MAX: not an I/O message */
+#define MSG_REQUEST 0x5B01          /* "give me your state", new -> old */
 
 typedef struct { uint16_t type, sub; pid_t from; unsigned count; } handoff_t;
+typedef struct { uint16_t type, sub; pid_t newpid; } request_t;
 
 static int on_handoff(message_context_t *ctp, int code, unsigned flags, void *h)
 {
+    (void)code; (void)flags; (void)h;
     handoff_t m;
     MsgRead(ctp->rcvid, &m, sizeof m, 0);
     count = m.count;                     /* take the state */
@@ -117,12 +140,23 @@ static int on_handoff(message_context_t *ctp, int code, unsigned flags, void *h)
     printf("pid %d took over from pid %d at %u\n", getpid(), m.from, count);
     return 0;
 }
+```
 
-/* in main(), after dispatch_create(): */
-char me[32];
-snprintf(me, sizeof me, "counter.%d", getpid());
-name_attach(dpp, me, 0);
-message_attach(dpp, NULL, MSG_HANDOFF, MSG_HANDOFF, on_handoff, NULL);
+In `main()`, attach the name and both message types before the receive loop
+starts:
+
+```c
+    char me[32];
+    snprintf(me, sizeof me, "counter.%d", getpid());
+    if (!name_attach(dpp, me, 0)) {
+        perror("name_attach");
+        return 1;
+    }
+    if (message_attach(dpp, NULL, MSG_HANDOFF, MSG_HANDOFF, on_handoff, NULL) == -1 ||
+        message_attach(dpp, NULL, MSG_REQUEST, MSG_REQUEST, on_request, NULL) == -1) {
+        perror("message_attach");
+        return 1;
+    }
 ```
 
 ## 5. Hand over, then step aside
@@ -135,18 +169,71 @@ between exporting the count and stepping aside:
 /* old build, handling "give me your state" from the new build */
 static int on_request(message_context_t *ctp, int code, unsigned flags, void *h)
 {
-    pid_t newpid;
-    MsgRead(ctp->rcvid, &newpid, sizeof newpid, sizeof(uint16_t) * 2);
+    (void)code; (void)flags; (void)h;
+    request_t req;
+    MsgRead(ctp->rcvid, &req, sizeof req, 0);
     char peer[32];
-    snprintf(peer, sizeof peer, "counter.%d", newpid);
+    snprintf(peer, sizeof peer, "counter.%d", req.newpid);
     int coid = name_open(peer, 0);
+    if (coid == -1) {
+        MsgError(ctp->rcvid, errno);
+        return 0;
+    }
     handoff_t m = { MSG_HANDOFF, 0, getpid(), count };
     int rc = MsgSend(coid, &m, sizeof m, NULL, 0);    /* new build attaches */
     name_close(coid);
-    if (rc == 0)
+    if (rc == 0) {
         resmgr_detach(dpp, path_id, _RESMGR_DETACH_PATHNAME);   /* step aside */
+        printf("pid %d handed %u to pid %d; serving open fds only\n",
+               getpid(), count, req.newpid);
+    }
     MsgReply(ctp->rcvid, rc, NULL, 0);
     return 0;
+}
+```
+
+The new build sends that request from a second thread. Its main thread must
+stay free to receive `MSG_HANDOFF`, which the old build sends while the
+request is still blocked:
+
+```c
+static void *request_state(void *arg)
+{
+    pid_t old = (pid_t)(intptr_t)arg;
+    char peer[32];
+    snprintf(peer, sizeof peer, "counter.%d", old);
+    int coid = name_open(peer, 0);
+    if (coid == -1) {
+        fprintf(stderr, "counter: name_open(%s): %s\n", peer, strerror(errno));
+        exit(1);
+    }
+    request_t req = { MSG_REQUEST, 0, getpid() };
+    if (MsgSend(coid, &req, sizeof req, NULL, 0) != 0) {
+        fprintf(stderr, "counter: takeover from pid %d failed: %s\n",
+                old, strerror(errno));
+        exit(1);
+    }
+    name_close(coid);
+    return NULL;
+}
+```
+
+```c
+    if (old == 0 && attach_path() == -1) {     /* build 1 owns the path now */
+        perror("resmgr_attach");
+        return 1;
+    }
+    if (old != 0) {                            /* build 2 asks for it */
+        pthread_t t;
+        pthread_create(&t, NULL, request_state, (void *)(intptr_t)old);
+    }
+
+    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    for (;;) {
+        if (dispatch_block(ctp) == NULL)
+            continue;
+        dispatch_handler(ctp);
+    }
 }
 ```
 
@@ -156,23 +243,42 @@ before the handoff still has a valid fd.
 
 ## 6. Try it
 
+On the target, as root:
+
 ```sh
-./counter &                                  # build 1
-(while true; do cat /dev/counter; sleep 1; done) &
-./counter --takeover $(pidin -p counter -f a | tail -1) &   # build 2
+./counter & B1=$!
+cat /dev/counter; cat /dev/counter
+exec 3</dev/counter                 # open a connection on build 1, keep it
+./counter --takeover $B1 &          # build 2
+cat /dev/counter; cat /dev/counter
+head -1 <&3                         # read the connection opened on build 1
 ```
 
-The numbers keep counting up, and the pid in each line changes. The count
-moved with the driver.
+What we got on QNX 8.0 (QEMU, aarch64):
+
+```
+1 (pid 15171622)
+2 (pid 15171622)
+pid 15200295 took over from pid 15171622 at 2
+pid 15171622 handed 2 to pid 15200295; serving open fds only
+3 (pid 15200295)
+4 (pid 15200295)
+3 (pid 15171622)
+```
+
+New opens reach build 2, and the count carried on from 2. The connection
+opened before the handoff still works: build 1 served it. But look at the
+last line: it says 3 again. Build 1 kept its own copy of the count, so two
+processes now hand out numbers. That is the next problem to solve.
 
 ## 7. Where to go from here
 
 You've built the core of a live upgrade. A production version also needs:
 
-- **Clients that stay connected.** A `while read` loop on one fd stays on
-  build 1. Build 1 can forward its remaining connections to build 2: it
-  `open()`s the path (which now resolves to build 2) and relays each message.
-  Priority inheritance carries through the hop.
+- **One owner of the state.** The duplicate 3 above. Build 1 can forward its
+  remaining connections to build 2: it `open()`s the path (which now resolves
+  to build 2) and relays each message, so only build 2 counts. Priority
+  inheritance carries through the hop.
 - **Proof before handoff.** Record live requests in build 1 and replay them
   in build 2 before trusting it.
 - **A way back.** Keep build 1's state until build 2 has proved itself.

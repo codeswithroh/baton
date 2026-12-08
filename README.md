@@ -9,6 +9,31 @@ pathname, and is watched until it has earned its place. If it misbehaves,
 the old build takes everything back. The applications using the driver keep
 their file descriptors the whole time and never notice.
 
+![The Baton console: two balancing pendulums, the driver fleet, the upgrade in flight and the last verdict](docs/hero.png)
+
+## Try it in 60 seconds
+
+With QNX SDP 8.0 and the QEMU VM set up once ([docs/BUILD.md](docs/BUILD.md)):
+
+```sh
+make demo
+```
+
+It builds if needed, boots the QNX 8.0 VM, deploys and signs the drivers,
+starts two balancing pendulums and opens the console at
+http://localhost:8080 (about 25 s from a stopped VM on our Mac). Then press
+**1** in the console, or run on the target:
+
+```sh
+scripts/vm.sh ssh 'sh /data/baton/scenario.sh good'   # committed
+scripts/vm.sh ssh 'sh /data/baton/scenario.sh bad'    # refused in shadow
+scripts/vm.sh ssh 'sh /data/baton/scenario.sh slow'   # rolled back live
+```
+
+`scripts/regress.sh` runs every scenario and a 100-upgrade soak and checks
+that both control loops kept their process, with 0 motor errors and no
+falls. No QNX at hand? `make test` runs the portable half on any machine.
+
 What a push looks like (the timings here are only illustrative):
 
 ```
@@ -38,7 +63,20 @@ service.** QNX's existing high-availability tools (HAM, client recovery)
 restart a driver after it dies and lose its state. Baton covers the other
 case, and the two fit together.
 
+## Architecture
+
+![Baton architecture](docs/architecture.svg)
+
+batond and every driver run on the QNX target. The operator's `baton push`
+talks to batond, batond spawns the new build, and the two builds of the
+driver talk to each other directly: the shadow ring in shared memory, then
+state and the pathname over native messages, then the relay for connections
+opened before the handoff. The dashboard on the host only watches (and nudges
+the pendulums).
+
 ## How it works
+
+The protocol, step by step:
 
 ```
  balance (1 kHz)          motor 1.0.0                     motor 2.0.0            batond
@@ -237,7 +275,7 @@ stalls the new build or the running build during shadow, at the handoff,
 while state is in flight, while clients are re-bound, after cutover and in
 the watch window. Each of the 17 cells must end with exactly one owner, the
 right build serving, nothing left behind, the same client process still
-running and the pendulum up. Latest run on QNX 8.0: **17 of 17 pass**. Every
+running and the pendulum up. Latest run on QNX 8.0 (Dec 8): **17 of 17 pass**. Every
 `in.*` cell costs the client nothing; an `out.*` kill costs a few errors when
 the killed process held the client's connection
 ([docs/chaos-matrix.md](docs/chaos-matrix.md)).
@@ -265,7 +303,7 @@ On the target, as root (the drivers attach under `/dev`):
 /data/baton/scenario.sh bad
 /data/baton/scenario.sh slow
 /data/baton/scenario.sh crash
-/data/baton/scenario.sh soak 20
+/data/baton/scenario.sh soak 100     # Dec 8: 100 of 100, clients held median 382 us
 /data/baton/scenario.sh unsigned     # and tampered, noshadow, intruder, audit
 ```
 
@@ -308,6 +346,16 @@ or Linux, and for QEMU and Raspberry Pi 5 targets.
 | `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `_PULSE_CODE_DISCONNECT` to notice any driver dying, `ConnectClientInfoExt` (push group, driver uid), `TimerTimeout`, `posix_spawn`, hash-chained audit log mirrored to **slog2** |
 | `lib/qnx_resmgr.c` `pull_from()`, `on_done()` | handoff requested asynchronously (accept, then `BM_DONE`) so neither build is ever reply-blocked on the other while the other is reply-blocked on it: either can be killed at any step |
 | `apps/balance/balance.c` | `SCHED_FIFO` loop driven by a timer pulse, `ClockCycles` deadlines |
+
+## Codelab
+
+[Live-upgrade a QNX resource manager](docs/codelab/live-upgrade-a-resource-manager.md)
+builds the core idea from scratch in one small file: a `/dev/counter`
+resource manager that a second build takes over, count included, with
+`resmgr_attach()`, `name_attach()`, `message_attach()` and `MsgSend()`.
+Its program, [`docs/codelab/counter/counter.c`](docs/codelab/counter/counter.c),
+is built by `make qnx` with `-Werror` and was run on QNX 8.0 in the VM;
+`make test` checks that every snippet in the codelab is copied from it.
 
 ## What the numbers mean
 

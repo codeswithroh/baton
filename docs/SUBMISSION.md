@@ -32,12 +32,42 @@ clients keep running:
    puts the old build back in charge, state included.
 5. **Commit.** The old build retires.
 
-The demo is a pendulum balanced by a 1 kHz control loop. We upgrade its motor
-driver mid-balance (committed), push a build with a units bug that would drop
-the pendulum (refused in shadow), push a build that's correct but slow (rolled
-back live), push a crashing build with shadow skipped (standby resumes), and
-finish with twenty upgrades in a row. The loop is never restarted and opens
-its devices only once.
+The demo is two pendulums, each balanced by its own control loop (1 kHz on
+hardware, 200 Hz on our emulated VM). We upgrade a motor driver mid-balance
+(committed), push a build with a units bug that would drop the pendulum
+(refused in shadow), push a build that's correct but slow (rolled back
+live), push a crashing build with shadow skipped (standby resumes), roll a
+build out to both motors with a canary (stopped and reverted when the second
+motor's shadow fails), and finish with a hundred upgrades in a row. The loops
+are never restarted and open their devices only once.
+
+Around that core:
+
+- **Trust.** Builds are signed with Ed25519; batond refuses an unsigned or
+  modified build before it starts. A per-path policy sets the minimum shadow,
+  watch window, budget and who may push. Every event goes into a hash-chained
+  audit log that `baton audit verify` checks.
+- **Failures explain themselves.** Every refusal or rollback saves an
+  incident with the shadow recording; `baton replay` reproduces the exact
+  divergence offline, on a Mac too. Shadow coverage refuses a push when the
+  live traffic never reached the values a build changes.
+- **Proven against faults.** A chaos matrix kills or stalls either build at
+  every protocol step (17 cells); each must end with one owner, the right
+  build, nothing left behind and the client still running.
+
+## Numbers (Baton only, QNX 8.0 in QEMU, Dec 8 regression)
+
+| what | result |
+|---|---|
+| Scenarios | 13 of 13 ended as designed (`scripts/regress.sh`); `good` needed 2 tries: the first rolled back on one 808 us op against its 500 us budget (emulator stall) |
+| Soak | 100 of 100 upgrades committed in 301 s |
+| Clients held per handoff (soak 100) | median 382 us, p95 806 us, worst 1,714 us |
+| Where the hold goes (mean) | snapshot 36, state 381, detach 2, re-bind 31 us |
+| Control loops across the whole regression | same processes, 0 motor errors, 0 sensor errors, 0 falls (81,670 and 81,640 cycles) |
+| Chaos matrix | 17 of 17 cells pass (83 s) |
+| Host tests | 205 checks, 0 failed |
+
+These measure Baton and the demo's own software only.
 
 ## How we built it
 
@@ -54,6 +84,10 @@ All C on QNX SDP 8.0. Where to look:
 - `lib/core.c`: portable record/replay engine and TLV state format, with host
   tests in `test/`.
 - `drivers/`: two Baton drivers; `apps/`: the plant and the control loop.
+- `lib/rollout.c`, `lib/trust.c`, `lib/flight.c`, `lib/cover.c`: rollout
+  planner, signatures and policy, flight recorder, coverage (portable,
+  host-tested: 205 checks).
+- `docs/codelab/`: the codelab, built and run on QNX 8.0.
 
 ## Challenges
 
@@ -74,8 +108,9 @@ running driver never stops.
 
 ## What's next
 
-An export hook for interrupt-driven state, a secpol type for staged builds,
-SLM integration, and a VS Code command for pushing a build.
+An export hook for interrupt-driven state, a secpol policy for the image,
+rollouts driven by batond instead of the CLI, SLM integration, and a VS Code
+command for pushing a build.
 
 ## Built with
 
@@ -84,20 +119,7 @@ QEMU, Raspberry Pi 5, Python (dashboard).
 
 ---
 
-# Video script (under 3:00)
+# Video
 
-| time | screen | voice |
-|---|---|---|
-| 0:00 | dashboard: pendulum balancing, `0 late of N cycles` | "This pendulum is balanced by a 1 kHz control loop on QNX 8.0. Its motor driver has an update waiting. Normally that means stopping everything." |
-| 0:15 | terminal: `scenario.sh good` | "With Baton we push the new build while it runs." |
-| 0:20 | stepper: SPAWN → SHADOW | "The new build replays the live traffic first, every register access included." |
-| 0:35 | CUTOVER → WATCH → COMMITTED; late count stays 0 | "State, connections and the device path move across. The loop keeps the same file descriptor and doesn't miss a cycle." |
-| 0:55 | `scenario.sh bad` → REFUSED, register diff on screen | "This build has a units bug. It would drop the pendulum. Shadow mode catches it at the first wrong register write, and the running driver never stops." |
-| 1:20 | `scenario.sh slow` → budget miss → ROLLED BACK | "This one is correct but slow. It passes shadow, misses its time budget once, and the old build takes everything back live." |
-| 1:45 | `scenario.sh crash` → standby resumes | "Even if an operator skips the shadow, a crash during the watch window hands control back to the standby." |
-| 2:05 | `scenario.sh soak 20` sped up; upgrades counter climbs | "Twenty upgrades in a row, while it balances." |
-| 2:25 | code view: `path_attach()`, `MsgSend` handoff | "This only works because QNX drivers are processes behind names, reached by message passing. Baton turns that into over-the-air updates for drivers." |
-| 2:45 | title card | "Baton. Over-the-air updates for drivers, with the car still moving." |
-
-Keep every number on screen about our own software (late cycles of our loop,
-ops replayed, hold time of our driver). Use no copyrighted music.
+The shot list, with every command, key and line, is in
+[VIDEO.md](VIDEO.md).

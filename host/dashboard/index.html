@@ -75,6 +75,9 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding:
   .cvbox { flex: 1 1 0; height: auto; min-height: 160px; }
   .chart canvas { height: 96px; }
   #chaos { flex: 0 1 auto; min-height: 0; overflow: auto; max-height: 40%; }
+  /* a long incident report scrolls inside its panel; the timeline keeps room */
+  #incident { flex: 0 1 auto; min-height: 0; overflow: auto; max-height: 62%; }
+  .colC > .grow { min-height: 150px; }
   .log.ilog { max-height: 110px; }
   .tc .sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .refusals div:nth-child(n+2) { display: none; }
