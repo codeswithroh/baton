@@ -129,6 +129,9 @@ script (`scripts/regress.sh`) so Dec 9 can rerun it in one command.
 4. Video shot list in `docs/VIDEO.md`: every scene, the command or click, what
    to say, and how long.
 
-## Dec 9: buffer
+## Dec 9: buffer — DONE
 
-Fix whatever Day 5's regression found.
+Day 5's regression found nothing to fix, so the day went to the three open
+items: the quiet-moment handoff rule (policy `quiet`), the incident's pole
+angle without the page open, and one chip for relay builds on the fleet
+cards. Nothing cut; see docs/DAILY-LOG.md.

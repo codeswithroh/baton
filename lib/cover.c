@@ -261,3 +261,95 @@ int baton_cover_check(const baton_cover_t *c, unsigned min_pct,
     }
     return 0;
 }
+
+/* ------------------------------------------------------ quiet moment */
+
+int baton_quiet_parse(const char *s, baton_quiet_rule_t *q)
+{
+    memset(q, 0, sizeof *q);
+    char reg[32], extra[8];
+    double lim;
+    unsigned long win, wait = BATON_QUIET_MAX_WAIT_MS;
+    int n = sscanf(s, " %31s %lf %lu %lu %7s", reg, &lim, &win, &wait, extra);
+    if (n < 3 || n > 4 || strlen(reg) >= sizeof q->reg || !(lim > 0) || lim > 1e9 ||
+        win == 0 || win > 60000 || wait < win || wait > 600000)
+        return -1;
+    /* sscanf took "300x" as 300: insist on whole tokens */
+    char *e;
+    const char *p = s;
+    for (int i = 0; i < n; i++) {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (i == 0) {
+            p += strcspn(p, " \t");
+            continue;
+        }
+        if (i == 1)
+            strtod(p, &e);
+        else
+            strtoul(p, &e, 10);
+        if (e == p || (*e && *e != ' ' && *e != '\t'))
+            return -1;
+        p = e;
+    }
+    snprintf(q->reg, sizeof q->reg, "%s", reg);
+    q->limit = lim;
+    q->window_ms = (uint32_t)win;
+    q->max_wait_ms = (uint32_t)wait;
+    return 0;
+}
+
+void baton_quiet_text(const baton_quiet_rule_t *q, const baton_cover_t *c, char *out, size_t cap)
+{
+    const baton_cover_reg_t *r = find_reg(c, q->reg);
+    char l[32];
+    num(l, sizeof l, q->limit);
+    snprintf(out, cap, "%s within +-%s%s%s for %u ms (wait at most %u ms)", q->reg, l,
+             r && r->unit[0] ? " " : "", r ? r->unit : "", q->window_ms, q->max_wait_ms);
+}
+
+int baton_quiet_arm(baton_quiet_t *q, const baton_cover_t *c, const char *reg, double limit,
+                    uint64_t now_us)
+{
+    memset(q, 0, sizeof *q);
+    for (uint32_t i = 0; i < c->nregs; i++) {
+        if (!strcmp(c->reg[i].name, reg)) {
+            q->armed = 1;
+            q->reg = i;
+            q->limit = limit;
+            q->t_since_us = now_us;
+            return 0;
+        }
+    }
+    q->armed = -1;
+    return -1;
+}
+
+void baton_quiet_add(baton_quiet_t *q, const baton_cover_t *c, const baton_rec_t *rec)
+{
+    if (q->armed != 1)
+        return;
+    const baton_cover_reg_t *r = &c->reg[q->reg];
+    for (uint16_t i = 0; i < rec->nmmio && i < BATON_REC_MMIO_MAX; i++) {
+        const baton_mmio_ev_t *e = &rec->mmio[i];
+        if (e->kind != BMMIO_WRITE || e->off != r->off)
+            continue;
+        int64_t raw = r->is_signed ? (int64_t)(int32_t)e->val : (int64_t)e->val;
+        double v = baton_cover_value(r, raw);
+        if (v > q->limit || v < -q->limit) {
+            if (rec->t_us > q->t_since_us)
+                q->t_since_us = rec->t_us;
+            q->last_loud = v;
+            if (q->nloud < UINT32_MAX)
+                q->nloud++;
+        }
+    }
+}
+
+uint32_t baton_quiet_ms(const baton_quiet_t *q, uint64_t now_us)
+{
+    if (q->armed != 1 || now_us <= q->t_since_us)
+        return 0;
+    uint64_t ms = (now_us - q->t_since_us) / 1000;
+    return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
+}

@@ -658,6 +658,71 @@ static void test_flight(void)
     free(ring);
 }
 
+/* The quiet-moment tracker the incoming build runs while it shadows. */
+static baton_rec_t force_rec(uint32_t off, double newtons, uint32_t scale, uint64_t t_us)
+{
+    baton_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.op = BOP_WRITE;
+    r.t_us = t_us;
+    r.nmmio = 1;
+    r.mmio[0].off = off;
+    r.mmio[0].val = (uint32_t)(int32_t)(newtons * (scale > 1 ? scale : 1));
+    r.mmio[0].kind = BMMIO_WRITE;
+    return r;
+}
+
+static void test_quiet(void)
+{
+    printf("quiet moment: hand over only after the commands calm down\n");
+    baton_cover_t c;
+    baton_cover_init(&c, &motor_driver_v1);
+    const baton_cover_reg_t *fr = NULL;
+    for (uint32_t i = 0; i < c.nregs; i++)
+        if (!strcmp(c.reg[i].name, "FORCE"))
+            fr = &c.reg[i];
+    CHECK(fr != NULL, "motor describes FORCE");
+    if (!fr)
+        return;
+    baton_quiet_t q;
+    memset(&q, 0, sizeof q);
+    CHECK(baton_quiet_ms(&q, 5000000) == 0, "not armed: 0 ms");
+    CHECK(baton_quiet_arm(&q, &c, "SPEED", 1.0, 0) == -1 && q.armed == -1, "unknown register");
+    CHECK(baton_quiet_arm(&q, &c, "FORCE", 1.0, 1000000) == 0 && q.armed == 1, "arm FORCE");
+    CHECK(baton_quiet_ms(&q, 1250000) == 250, "quiet since armed: %u", baton_quiet_ms(&q, 1250000));
+
+    baton_rec_t r = force_rec(fr->off, 0.8, fr->scale, 1100000);    /* small: still quiet */
+    baton_quiet_add(&q, &c, &r);
+    CHECK(q.nloud == 0 && baton_quiet_ms(&q, 1300000) == 300, "0.8 N is quiet");
+    r = force_rec(fr->off, -3.0, fr->scale, 1400000);               /* a gust, negative */
+    baton_quiet_add(&q, &c, &r);
+    CHECK(q.nloud == 1 && fabs(q.last_loud + 3.0) < 1e-6 && baton_quiet_ms(&q, 1450000) == 50,
+          "-3 N resets: last %.3f, %u ms", q.last_loud, baton_quiet_ms(&q, 1450000));
+    r = force_rec(fr->off, 1.0, fr->scale, 1500000);                /* at the limit: quiet */
+    baton_quiet_add(&q, &c, &r);
+    CHECK(q.nloud == 1 && baton_quiet_ms(&q, 1700000) == 300, "1.0 N is within the limit");
+    r = force_rec(fr->off, 5.0, fr->scale, 1600000);
+    r.mmio[0].kind = BMMIO_READ;                                    /* reads are not commands */
+    baton_quiet_add(&q, &c, &r);
+    r = force_rec(fr->off + 4, 5.0, fr->scale, 1600000);            /* another register */
+    baton_quiet_add(&q, &c, &r);
+    CHECK(q.nloud == 1 && baton_quiet_ms(&q, 1700000) == 300, "reads and other registers ignored");
+    r = force_rec(fr->off, 2.5, fr->scale, 1200000);                /* late, out of order */
+    baton_quiet_add(&q, &c, &r);
+    CHECK(q.nloud == 2 && baton_quiet_ms(&q, 1700000) == 300, "an older op never moves time back");
+    CHECK(baton_quiet_ms(&q, 1000000) == 0, "clock before the last loud write: 0");
+
+    baton_quiet_rule_t rule;
+    char t[128];
+    CHECK(baton_quiet_parse("FORCE 1.5 250", &rule) == 0 && rule.limit == 1.5 &&
+          rule.window_ms == 250 && rule.max_wait_ms == BATON_QUIET_MAX_WAIT_MS, "parse");
+    baton_quiet_text(&rule, &c, t, sizeof t);
+    CHECK(!strcmp(t, "FORCE within +-1.5 N for 250 ms (wait at most 3000 ms)"), "text: %s", t);
+    CHECK(baton_quiet_parse(" FORCE 1 300 1000 ", &rule) == 0 && rule.max_wait_ms == 1000,
+          "spaces around");
+    CHECK(baton_quiet_parse("ABCDEFGHIJKLM 1 300", &rule) == -1, "register name too long");
+}
+
 int main(void)
 {
     test_tlv();
@@ -671,6 +736,7 @@ int main(void)
     test_snapshot_abi();
     test_fault_spec();
     test_flight();
+    test_quiet();
     test_trust();
     test_rollout();
     printf("\n%d checks, %d failed\n", test_checks, test_failures);

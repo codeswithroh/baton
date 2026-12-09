@@ -529,3 +529,84 @@ Nothing from today's regression needs fixing. Candidates: the quiet-moment
 handoff rule, the incident angle without the page open, a cleaner look for
 the relay rows on the fleet cards. Rerun `scripts/regress.sh` and
 `chaos.sh` after any change.
+
+## Dec 9 (buffer): Quiet-moment handoff, incident angle, relay chip
+
+### Built
+
+- **Quiet-moment handoff rule.** New policy key
+  `quiet REG LIMIT WINDOW_MS [MAX_WAIT_MS]`, set for both motors as
+  `quiet FORCE 1.0 300 3000`. Once shadow is clean and covered, batond holds
+  the GO until the live writes to FORCE have stayed within ±1 N for 300 ms,
+  so the handoff does not land right after a gust. It waits at most 3 s,
+  then hands over anyway and says so. `quiet off` turns it off per path.
+  - Portable tracker in `lib/cover.c` (`baton_quiet_*`): parse, arm on a
+    described register, feed replayed ops (uses the live build's op time,
+    ignores reads, other registers and out-of-order ops).
+  - batond sends the rule in its decision reply; the incoming build arms
+    the tracker and reports `quiet_ms`, the count of loud writes and the
+    last one in each shadow report (`lib/proto.h`). `quiet_gate()` in
+    batond decides; every step is an audit event of kind `quiet`.
+  - A driver without the register gets one "quiet rule not applied" note
+    and proceeds. Pushes with `--no-shadow` have no traffic to judge, so
+    the rule does not apply to them.
+  - `baton policy check` shows it; README "How it works" explains it.
+- **Incident pole angle without the page open.** `server.py` keeps each
+  pole's recent angle samples (4,000 per pole) and stamps `ang_deg` and
+  `ang_note` into an incident when it arrives, so the report shows the angle
+  even if no page was open; a page that connects later gets it from the
+  stored copy. The page still computes it itself for older servers.
+- **Relay chip.** Old builds that only relay a client's fd now show as one
+  dashed `RELAY` chip per card (version, or `×N`; pids in the tooltip)
+  instead of one row each.
+- **Tests.** `make test` now also runs `host/dashboard/test_server.py`.
+
+### Verification
+
+- `make test`: 235 checks, 0 failed (205 on Dec 8; +30: quiet tracker and
+  quiet policy parsing). Dashboard server test: 5 of 5. Codelab 7 of 7.
+- `docker/qnx.sh make -B qnx ARCH=aarch64le` (`-Werror`): clean after one
+  fix (a positional `bm_decision_t` initializer missed the new fields).
+- **`scripts/regress.sh` (soak 100): PASS in 398 s.** 13 of 13 scenarios,
+  every one first try (`good` and `rollout` included). Soak: 100 of 100
+  committed in 301 s; clients held median 386 us, p95 832 us, worst
+  2,518 us; mean parts snapshot 48 + state 388 + detach 3 + re-bind 30 us.
+  Both loops: pid unchanged, 79,170 / 79,160 cycles, 221 / 272 late,
+  0 motor errors, 0 imu errors, 0 falls.
+- **Quiet rule in practice** (from the audit log, all pushes today on
+  motor0/motor1): 106 pushes reached the gate; 103 waited (min 108 ms,
+  median 574 ms, max 645 ms), 3 were already calm, 0 hit the 3 s cap. The
+  soak took 301 s, the same as Dec 8, so the wait costs no visible time.
+- **Chaos matrix: 17 of 17, three runs in a row** (93, 94, 93 s). The
+  `out.quiesce:stall=600` cell kept pole 0 upright in all three (on Dec 7
+  it dropped it 1 run in 3). Three runs is not proof; it is consistent with
+  the cause found on Dec 7. Saved to docs/chaos-matrix.md.
+- `good` by hand 3 times before the regression: 3 of 3 committed.
+- Dashboard at 1920x1080 with gstack browse: no console errors; incident
+  181 (`bad`, run with no page open) shows pole 0 at −0.24°, "19 ms before
+  save · ±6 ms"; motor0's card shows one `RELAY 1.0.0` chip. Saved as
+  docs/dashboard-quiet.png.
+
+### Known issues
+
+- The quiet window is judged on replayed traffic, which lags live by a few
+  ms, and the GO takes one report interval (50 ms) to arrive. A gust inside
+  that gap is not seen. The rule lowers the risk; it does not remove it.
+- `good` at the 500 us budget can still miss on a loaded Mac (passed first
+  try today).
+- docs/SUBMISSION.md and docs/VIDEO.md still quote Dec 8 numbers and do not
+  mention the quiet rule.
+
+### Needs Rohit
+
+- OK to open the codelab PR to github.com/qnx/codelabs (`docs/codelab/`).
+- Budget choice for recording `good` (docs/VIDEO.md, "Open decision").
+- Record the video (Dec 10) and fill in the Devpost form.
+- Optional: `ANTHROPIC_API_KEY` for the Claude-written incident summary.
+
+### Tomorrow (Dec 10)
+
+Every roadmap section is DONE. Update docs/SUBMISSION.md and docs/VIDEO.md
+with today's numbers and one line on the quiet rule (a `quiet` line shows in
+the timeline before every handoff), then rerun `scripts/regress.sh` before
+recording.

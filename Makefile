@@ -47,6 +47,7 @@ $(HOSTOUT)/baton: cli/host_main.c cli/offline.c cli/offline.h lib/core.c lib/fli
 .PHONY: test host-tools
 test: $(HOSTOUT)/test_baton $(HOSTOUT)/baton
 	./$(HOSTOUT)/test_baton
+	python3 host/dashboard/test_server.py
 	docs/codelab/check.sh
 
 host-tools: $(HOSTOUT)/baton

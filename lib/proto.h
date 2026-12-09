@@ -87,6 +87,12 @@ typedef struct bm_shadow_report {
     /* the longest busy-wait one op asked for, new build and live build */
     uint32_t wait_new_us, wait_live_us, wait_new_op;
     baton_cover_t cover;        /* what the replayed traffic exercised */
+    /* the quiet rule batond sent in its last decision: 0 not told yet,
+     * 1 tracking, -1 this driver has no such register */
+    int32_t  quiet_armed;
+    uint32_t quiet_ms;          /* how long the register has stayed quiet */
+    uint32_t quiet_nloud;       /* writes past the limit since armed */
+    double   quiet_last;        /* the last one, in units */
 } bm_shadow_report_t;
 
 /* PROMOTE: the running build died while we shadowed it; become the owner
@@ -97,6 +103,10 @@ typedef struct bm_decision {
     uint32_t decision;
     uint32_t budget_us;
     char     reason[200];
+    /* the policy's quiet rule for this path ("" = none): the incoming build
+     * tracks it and reports how long the register has been quiet */
+    char     quiet_reg[12];
+    double   quiet_limit;
 } bm_decision_t;
 
 /* Where the clients-held time goes, measured by the outgoing build while it

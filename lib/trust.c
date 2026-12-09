@@ -558,6 +558,14 @@ int baton_policy_parse(baton_policy_t *p, const char *text, char *err, size_t er
                 PERR("line %d: cover-range is REGISTER LOW HIGH, like cover-range FORCE -2 2", line);
             cur->ncover++;
             cur->set |= BPOL_COVER;
+        } else if (!strcmp(k, "quiet")) {
+            if (!strcmp(v, "off") || !strcmp(v, "no")) {
+                memset(&cur->quiet, 0, sizeof cur->quiet);
+            } else if (baton_quiet_parse(v, &cur->quiet)) {
+                PERR("line %d: quiet is REGISTER LIMIT WINDOW_MS [MAX_WAIT_MS], like quiet FORCE 1.0 300 3000",
+                     line);
+            }
+            cur->set |= BPOL_QUIET;
         } else if (!strcmp(k, "min-coverage")) {
             if (parse_u32(v, &u) || u > 100)
                 PERR("line %d: min-coverage is a percentage, 0 to 100", line);
@@ -607,6 +615,7 @@ void baton_policy_for(const baton_policy_t *p, const char *path, baton_rule_t *o
         if (r->set & BPOL_WATCH)     out->watch_ms = r->watch_ms;
         if (r->set & BPOL_BUDGET)    out->budget_us = r->budget_us;
         if (r->set & BPOL_MINCOV)    out->min_coverage = r->min_coverage;
+        if (r->set & BPOL_QUIET)     out->quiet = r->quiet;
         if (r->set & BPOL_COVER) {
             out->ncover = r->ncover;
             memcpy(out->cover, r->cover, sizeof out->cover);
@@ -653,6 +662,11 @@ int baton_policy_describe(const baton_rule_t *r, char *out, size_t cap)
         char t[64];
         baton_cover_need_text(&r->cover[i], NULL, t, sizeof t);
         n += snprintf(out + n, cap - (size_t)n, ", shadow must see %s", t);
+    }
+    if (n >= 0 && (size_t)n < cap && r->quiet.reg[0]) {
+        char t[96];
+        baton_quiet_text(&r->quiet, NULL, t, sizeof t);
+        n += snprintf(out + n, cap - (size_t)n, ", hand over when %s", t);
     }
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }

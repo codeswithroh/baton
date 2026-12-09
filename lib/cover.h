@@ -81,4 +81,45 @@ void baton_cover_need_text(const baton_cover_need_t *n, const baton_cover_t *c,
 int baton_cover_check(const baton_cover_t *c, unsigned min_pct,
                       const baton_cover_need_t *need, int nneed, char *why, size_t cap);
 
+/* ------------------------------------------------------ quiet moment
+ *
+ * A handoff freezes a driver's clients for a moment. Right after a big
+ * command (a pendulum catching a gust) that moment hurts most. A quiet rule
+ * (policy "quiet FORCE 1.0 300 3000") makes batond hand over only once the
+ * live writes to FORCE stayed within +-1.0 units for 300 ms, waiting at most
+ * 3000 ms for that before handing over anyway. */
+typedef struct baton_quiet_rule {
+    char     reg[12];
+    double   limit;         /* units, > 0: quiet while |value| <= limit */
+    uint32_t window_ms;     /* how long it must stay quiet */
+    uint32_t max_wait_ms;   /* then hand over anyway */
+} baton_quiet_rule_t;
+
+#define BATON_QUIET_MAX_WAIT_MS 3000u
+
+/* "FORCE 1.0 300" or "FORCE 1.0 300 3000". 0 or -1. */
+int  baton_quiet_parse(const char *s, baton_quiet_rule_t *q);
+/* "FORCE within +-1 N for 300 ms (wait at most 3000 ms)"; unit from c */
+void baton_quiet_text(const baton_quiet_rule_t *q, const baton_cover_t *c, char *out, size_t cap);
+
+/* What the incoming build tracks while it shadows: the live time of the
+ * last write to the rule's register that was outside the limit. */
+typedef struct baton_quiet {
+    int      armed;         /* 0 not yet, 1 tracking, -1 no such register */
+    uint32_t reg;           /* index into baton_cover_t.reg */
+    double   limit;
+    uint64_t t_since_us;    /* last loud write, or when tracking started */
+    double   last_loud;     /* its value, in units */
+    uint32_t nloud;         /* loud writes seen since armed */
+} baton_quiet_t;
+
+/* Start tracking REG at time now_us (no loud write seen yet). 0, or -1 if
+ * the driver describes no such register (q->armed = -1). */
+int  baton_quiet_arm(baton_quiet_t *q, const baton_cover_t *c, const char *reg, double limit,
+                     uint64_t now_us);
+/* Feed one replayed op (uses rec->t_us, the live build's clock). */
+void baton_quiet_add(baton_quiet_t *q, const baton_cover_t *c, const struct baton_rec *rec);
+/* ms the register has stayed quiet as of now_us; 0 if not tracking. */
+uint32_t baton_quiet_ms(const baton_quiet_t *q, uint64_t now_us);
+
 #endif /* BATON_COVER_H */

@@ -156,6 +156,9 @@ typedef struct push {
     baton_cover_t cover;
     uint64_t    t_cover_note;
     uint32_t    wait_new_us, wait_live_us, wait_new_op;
+    /* quiet moment: when shadow was otherwise done, and the last note */
+    uint64_t    t_ready, t_quiet_note;
+    int         quiet_noted_bad;    /* "no such register" said once */
     /* the incident a refusal or rollback leaves behind */
     uint32_t    incident;       /* id, 0 = none */
     int         inc_pending;    /* waiting for the build's flight recording */
@@ -1077,7 +1080,7 @@ static void on_hello(int rcvid, const bm_hello_t *h, int scoid)
 
 static void send_trust(push_t *p)
 {
-    char hx[65], pol[300], bin[2 * BATON_MAX_PATH], line[1000];
+    char hx[65], pol[400], bin[2 * BATON_MAX_PATH], line[1200];
     baton_hex(hx, p->build.sha256, 32);
     baton_policy_describe(&p->rule, pol, sizeof pol);
     json_escape(bin, sizeof bin, p->req.binary);
@@ -1362,6 +1365,65 @@ static void report_coverage(push_t *p, int ok, const char *why)
     udp_send(line);
 }
 
+/* Shadow is clean and covered: hand over now, or wait for a quiet moment?
+ * With a quiet rule for the path, the handoff waits until the live writes
+ * to the rule's register stayed within its limit for its window, so the
+ * clients are not held right after a big command. It never waits longer
+ * than the rule's max wait: then it hands over anyway and says so. */
+static uint32_t quiet_gate(push_t *p, const bm_shadow_report_t *m, uint64_t now)
+{
+    const baton_quiet_rule_t *q = &p->rule.quiet;
+    if (!q->reg[0])
+        return DECIDE_GO;
+    char rule[128], lim[48];
+    baton_quiet_text(q, &p->cover, rule, sizeof rule);
+    const char *u = "";
+    for (uint32_t i = 0; i < p->cover.nregs; i++)
+        if (!strcmp(p->cover.reg[i].name, q->reg))
+            u = p->cover.reg[i].unit;
+    snprintf(lim, sizeof lim, "+-%g%s%s", q->limit, u[0] ? " " : "", u);
+    if (m->quiet_armed < 0) {
+        if (!p->quiet_noted_bad) {
+            p->quiet_noted_bad = 1;
+            emit(p, "quiet", "quiet rule not applied: %s describes no register %s", p->in_version,
+                 q->reg);
+        }
+        return DECIDE_GO;
+    }
+    if (!p->t_ready) {
+        p->t_ready = now;
+        p->t_quiet_note = now;
+        if (m->quiet_armed > 0 && m->quiet_ms >= q->window_ms) {
+            emit(p, "quiet", "quiet: %s has stayed within %s for %u ms", q->reg, lim, m->quiet_ms);
+            return DECIDE_GO;
+        }
+        emit(p, "quiet", "shadow clean; waiting for a quiet moment: %s", rule);
+        return DECIDE_CONTINUE;
+    }
+    uint64_t waited = now - p->t_ready;
+    if (m->quiet_armed > 0 && m->quiet_ms >= q->window_ms) {
+        emit(p, "quiet", "quiet moment after waiting %llu ms: %s within %s for %u ms",
+             (unsigned long long)waited, q->reg, lim, m->quiet_ms);
+        return DECIDE_GO;
+    }
+    if (waited >= q->max_wait_ms) {
+        if (m->quiet_armed > 0 && m->quiet_nloud)
+            emit(p, "quiet", "no quiet moment in %llu ms (last %s %.2f%s%s, %u ms ago); handing over anyway",
+                 (unsigned long long)waited, q->reg, m->quiet_last, u[0] ? " " : "", u, m->quiet_ms);
+        else
+            emit(p, "quiet", "no quiet moment in %llu ms; handing over anyway",
+                 (unsigned long long)waited);
+        return DECIDE_GO;
+    }
+    if (now - p->t_quiet_note >= 1000) {
+        p->t_quiet_note = now;
+        if (m->quiet_nloud)
+            emit(p, "quiet", "waiting for a quiet moment: %s was %.2f%s%s %u ms ago", q->reg,
+                 m->quiet_last, u[0] ? " " : "", u, m->quiet_ms);
+    }
+    return DECIDE_CONTINUE;
+}
+
 static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
 {
     bm_decision_t d;
@@ -1403,7 +1465,7 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
         d.decision = DECIDE_ABORT;
         snprintf(d.reason, sizeof d.reason, "%s", m->first_div);
     } else if (m->replayed >= p->req.shadow_min && covered) {
-        d.decision = DECIDE_GO;
+        d.decision = quiet_gate(p, m, now);
     } else if (timed_out) {
         d.decision = DECIDE_ABORT;
         if (!covered)
@@ -1414,6 +1476,10 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
                      (unsigned long long)m->replayed, p->req.shadow_ms);
     } else {
         d.decision = DECIDE_CONTINUE;
+    }
+    if (shadowed && p->rule.quiet.reg[0]) {
+        strlcpy(d.quiet_reg, p->rule.quiet.reg, sizeof d.quiet_reg);
+        d.quiet_limit = p->rule.quiet.limit;
     }
     MsgReply(rcvid, EOK, &d, sizeof d);
 
@@ -1440,7 +1506,7 @@ static void on_report(int rcvid, const bm_shadow_report_t *m, pid_t sender)
         if (!(p->req.flags & PUSH_NO_SHADOW))
             emit(p, "shadow", "shadow clean: %llu ops replayed, 0 diverged; handing over",
                  (unsigned long long)m->replayed);
-    } else if (now - p->t_last_progress >= 1000) {
+    } else if (!p->t_ready && now - p->t_last_progress >= 1000) {
         p->t_last_progress = now;
         emit(p, "shadow", "shadow: %llu ops replayed, 0 diverged", (unsigned long long)m->replayed);
     }
@@ -1792,7 +1858,7 @@ int main(int argc, char **argv)
     {
         baton_policy_t pol;
         baton_rule_t def;
-        char perr[240], d[300];
+        char perr[240], d[400];
         int pl = policy_load(&pol, perr, sizeof perr);
         baton_policy_for(&pol, NULL, &def);
         baton_policy_describe(&def, d, sizeof d);

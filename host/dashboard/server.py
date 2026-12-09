@@ -67,6 +67,29 @@ def remember_event(msg):
         tl.append("%.3f %s %s" % (msg.get("t", 0) / 1000.0, msg.get("kind", ""), msg.get("text", "")))
 
 
+# Pole angles as they arrive, per pole, so an incident gets the angle at the
+# moment it happened even if no page was open then.
+pole_hist = collections.defaultdict(lambda: collections.deque(maxlen=4000))
+pole_lock = threading.Lock()
+
+
+def angle_at(path, age_ms):
+    """(degrees, note) for the pole driven by path, age_ms before now."""
+    m = re.search(r"(\d+)$", path or "")
+    pole = int(m.group(1)) if m else 0
+    t = time.monotonic() - (age_ms or 0) / 1000.0
+    with pole_lock:
+        hist = list(pole_hist.get(pole, ()))
+    if not hist:
+        return None, "no plant data"
+    best = min(hist, key=lambda s: abs(s[0] - t))
+    if abs(best[0] - t) > 0.1:
+        return None, "no sample near that moment"
+    note = ("%d ms before save" % age_ms if age_ms else "at save time") + \
+        " · ±%d ms" % max(1, round(abs(best[0] - t) * 1000))
+    return math.degrees(best[1]), note
+
+
 def broadcast(line):
     global last_registry
     try:
@@ -74,6 +97,14 @@ def broadcast(line):
     except ValueError:
         return
     kind = msg.get("type")
+    if msg.get("src") == "plant" and kind is None and "th" in msg:
+        with pole_lock:
+            pole_hist[int(msg.get("pole", 0))].append((time.monotonic(), float(msg["th"])))
+    if kind == "incident" and "ang_deg" not in msg:
+        ang, note = angle_at(msg.get("path"), msg.get("age_ms"))
+        msg["ang_deg"] = None if ang is None else round(ang, 3)
+        msg["ang_note"] = note
+        line = json.dumps(msg)
     if kind == "registry":
         last_registry = line
     elif kind in ("event", "handoff", "trust"):
@@ -597,6 +628,7 @@ class Demo:
                 self.ev(p, "refused", "%s never stopped serving %s" % (frm, path))
                 return "refused"
             self.coverage(p, path, to, lo, hi, 1997)
+            self.ev(p, "quiet", "quiet: FORCE has stayed within +-1 N for 1418 ms")
             self.ev(p, "shadow", "shadow clean: 2000 ops replayed, 0 diverged; handing over")
         else:
             self.publish()

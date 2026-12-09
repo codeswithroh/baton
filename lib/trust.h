@@ -157,6 +157,7 @@ typedef struct baton_rule {
     uint32_t min_coverage;      /* percent, 0 = off */
     int      ncover;
     baton_cover_need_t cover[BATON_POLICY_COVER];
+    baton_quiet_rule_t quiet;   /* reg "" = no quiet rule */
 } baton_rule_t;
 
 enum {
@@ -164,7 +165,7 @@ enum {
     BPOL_GROUP = 1u << 3, BPOL_MINOPS = 1u << 4, BPOL_MINWATCH = 1u << 5,
     BPOL_MAXBUDGET = 1u << 6, BPOL_OPS = 1u << 7, BPOL_WATCH = 1u << 8,
     BPOL_BUDGET = 1u << 9, BPOL_RUNAS = 1u << 10, BPOL_MINCOV = 1u << 11,
-    BPOL_COVER = 1u << 12,
+    BPOL_COVER = 1u << 12, BPOL_QUIET = 1u << 13,
 };
 
 typedef struct baton_policy {

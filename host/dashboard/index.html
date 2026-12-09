@@ -194,6 +194,7 @@ button.sm { padding: 4px 10px; font-size: 11px; }
 .role.incoming { color: var(--on-signal); background: var(--signal); }
 .role.standby { color: var(--text); border: 1px solid var(--dim); }
 .role.relay { color: var(--dim); border: 1px solid var(--border-strong); }
+.build.relay { border-style: dashed; background: transparent; padding: 3px 6px; }
 .build.owner { border-color: rgba(63,214,138,.4); }
 .build.mini .pid { display: none; }
 .build.incoming { border-color: rgba(242,166,59,.5); }
@@ -289,7 +290,7 @@ button.sm { padding: 4px 10px; font-size: 11px; }
 .log .t { color: var(--faint); }
 .log .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; padding-top: 2px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 .log .x { color: #d4d4d8; overflow-wrap: anywhere; }
-.k.shadow, .k.cutover, .k.budget, .k.hold, .k.chaos, .k.rollout { color: var(--signal); }
+.k.shadow, .k.quiet, .k.cutover, .k.budget, .k.hold, .k.chaos, .k.rollout { color: var(--signal); }
 .k.commit, .k.promote { color: var(--ok); }
 .k.refused, .k.rollback, .k.error { color: var(--bad); }
 .k.trust, .k.policy, .k.audit { color: var(--text); }
@@ -938,6 +939,17 @@ function buildChip(d, mini) {
   b.children[3].textContent = d.user ? "as " + d.user : "";
   return b;
 }
+function relayChip(path, relays) {
+  const b = document.createElement("div");
+  b.className = "build relay";
+  b.dataset.key = `${path}|relays`;
+  b.title = "Older builds forwarding fds that clients opened before an upgrade; each exits when its client closes the fd.\n" +
+    relays.map((d) => `${d.version} · pid ${d.pid}`).join("\n");
+  b.innerHTML = `<span class="role relay"></span><span class="pid"></span>`;
+  b.children[0].textContent = "relay";
+  b.children[1].textContent = relays.length === 1 ? relays[0].version : `×${relays.length}`;
+  return b;
+}
 function onRegistry(r) { registry = r.drivers || []; renderFleet(); }
 function renderFleet() {
   const byPath = new Map();
@@ -967,7 +979,11 @@ function renderFleet() {
       const bv = el.querySelector(".bigver");
       bv.textContent = owner ? owner.version : "—";
       el.querySelector(".meta").textContent = owner ? `serving · limit ${LIMIT[poleOf(path)]} N` : "not registered";
-      for (const d of list) el.querySelector(".builds").append(buildChip(d));
+      /* old builds that only forward a client's fd opened before an upgrade:
+         one quiet chip, not a row each (they exit when that fd closes) */
+      const relays = list.filter((d) => d.role === "relay");
+      for (const d of list) if (d.role !== "relay") el.querySelector(".builds").append(buildChip(d));
+      if (relays.length) el.querySelector(".builds").append(relayChip(path, relays));
       el.querySelector(".cnote").textContent = rs ? rs.note : busy ? "upgrade in progress" : "";
       box.append(el);
       const key = owner ? `${owner.version}|${owner.pid}` : "";
@@ -1035,6 +1051,7 @@ function onEvent(e) {
   switch (e.kind) {
     case "spawn": setStep("spawn"); $("result").textContent = "RESULT"; setStamp("SPAWN", "now"); v.textContent = e.text; covPending(e.push); break;
     case "shadow": setStep("shadow"); setStamp("SHADOW", "now"); v.textContent = e.text; break;
+    case "quiet": setStep("shadow"); setStamp(/^(waiting|shadow clean)/.test(e.text) ? "WAIT QUIET" : "QUIET", "now"); v.textContent = e.text; break;
     case "cutover": { const w = e.text.startsWith("watching"); setStep(w ? "watch" : "cutover"); setStamp(w ? "WATCH" : "HANDOFF", "now"); v.textContent = e.text; break; }
     case "budget": setStep("watch", "warn"); setStamp("BUDGET", "warn"); v.textContent = e.text; break;
     case "commit": $("result").textContent = "COMMIT"; setStep("result", "ok"); setStamp("COMMITTED", "ok"); v.textContent = e.text; $("ups").textContent = ++committed; flashPole(path, C.ok); break;
@@ -1169,8 +1186,10 @@ function angleAt(t, pole) {
 function onIncident(d) {
   if (incidents.has(d.id)) return;                                   // replay after reconnect
   const pole = poleOf(d.path);
-  const th = angleAt(now() - (d.age_ms || 0), pole);
-  incidents.set(d.id, {
+  /* the server keeps the pole's history, so the angle is known even when
+     no page was open at the time; older servers leave it to the page */
+  const th = "ang_deg" in d ? null : angleAt(now() - (d.age_ms || 0), pole);
+  incidents.set(d.id, "ang_deg" in d ? { d, pole, ang: d.ang_deg, angNote: d.ang_note || "" } : {
     d, pole, ang: th === null ? null : th * 180 / Math.PI,
     angNote: th === null ? (poles[pole].hist.length ? "no sample near that moment" : "no plant data")
                          : d.age_ms ? `${d.age_ms} ms before save · ±10 ms` : "at save time · ±10 ms",

@@ -163,7 +163,7 @@ static int cmd_policy(int argc, char **argv)
         fprintf(stderr, "baton policy: %s: %s\n", path, strerror(errno));
         return 4;
     }
-    char err[200], d[300];
+    char err[200], d[400];
     int rc = baton_policy_parse(&p, txt, err, sizeof err);
     free(txt);
     if (rc) {

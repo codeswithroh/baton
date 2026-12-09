@@ -255,6 +255,39 @@ static void test_policy(void)
         int rc = baton_policy_parse(&p, badcov[k].txt, err, sizeof err);
         CHECK(rc == -EINVAL && strstr(err, badcov[k].want), "bad coverage policy %zu: %s", k, err);
     }
+
+    /* quiet moment: a path sets it, another turns the default's off */
+    baton_policy_defaults(&p);
+    const char *qt =
+        "quiet FORCE 1.0 300\n"
+        "[/dev/motor0]\n"
+        "quiet FORCE 0.5 200 2500\n"
+        "[/dev/imu0]\n"
+        "quiet off\n";
+    CHECK(baton_policy_parse(&p, qt, err, sizeof err) == 0, "quiet policy: %s", err);
+    baton_policy_for(&p, "/dev/motor0", &m);
+    baton_policy_for(&p, "/dev/imu0", &i);
+    baton_policy_for(&p, "/dev/other", &other);
+    CHECK(!strcmp(m.quiet.reg, "FORCE") && m.quiet.limit == 0.5 && m.quiet.window_ms == 200 &&
+          m.quiet.max_wait_ms == 2500, "motor0 quiet rule");
+    CHECK(!i.quiet.reg[0], "imu0 turned quiet off");
+    CHECK(!strcmp(other.quiet.reg, "FORCE") && other.quiet.limit == 1.0 &&
+          other.quiet.window_ms == 300 && other.quiet.max_wait_ms == BATON_QUIET_MAX_WAIT_MS,
+          "default quiet rule, default max wait");
+    CHECK(baton_policy_describe(&m, d, sizeof d) > 0 &&
+          strstr(d, "hand over when FORCE within +-0.5 for 200 ms (wait at most 2500 ms)"),
+          "describe: %s", d);
+    static const char *badq[] = {
+        "quiet FORCE\n", "quiet FORCE 1\n", "quiet FORCE 0 300\n", "quiet FORCE -1 300\n",
+        "quiet FORCE 1 0\n", "quiet FORCE 1 300 100\n", "quiet FORCE 1 300x\n",
+        "quiet FORCE 1x 300\n", "quiet FORCE 1 300 3000 9\n", "quiet FORCE 1 -300\n",
+    };
+    for (size_t k = 0; k < sizeof badq / sizeof badq[0]; k++) {
+        baton_policy_defaults(&p);
+        int rc = baton_policy_parse(&p, badq[k], err, sizeof err);
+        CHECK(rc == -EINVAL && strstr(err, "quiet is REGISTER LIMIT WINDOW_MS"), "bad quiet %zu: %s", k,
+              err);
+    }
 }
 
 static void write_bytes(const char *path, const char *s, size_t n)

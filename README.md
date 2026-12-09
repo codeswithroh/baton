@@ -105,6 +105,11 @@ The protocol, step by step:
    replays them on a private copy of the state: register reads come from the
    record, and register writes and replies are compared. One difference vetoes
    the upgrade, and the first one is reported down to the register and value.
+   **Quiet moment.** A path's policy can add `quiet FORCE 1.0 300 3000`:
+   once shadow passes, batond waits until the live writes to FORCE have
+   stayed within ±1 N for 300 ms before the handoff, so clients are not held
+   while the pendulum is catching a gust. It waits at most 3 s, then hands
+   over anyway and says so in the log.
 2. **Handoff.** Inside a single message handler the old build stops serving,
    exports its state as tag-length-value records (so a newer build can read
    an older layout), and sends it to the new build. The new build registers

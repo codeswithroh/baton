@@ -1,17 +1,17 @@
 # Chaos matrix
 
-Run on QNX baton 8.0.0 at 2026-12-08 06:01 UTC, 83 s.
+Run on QNX baton 8.0.0 at 2026-12-09 04:07 UTC, 93 s.
 Each row is one live upgrade of `/dev/motor0` with one fault injected; the balance
 loop ran throughout on its original file descriptors.
 
 | fault | what happens | result | owner after | client errors | late cycles | verdict |
 |---|---|---|---|---|---|---|
 | `in.boot:kill` | new build dies before it says hello | failed | 1.0.0 (old) | 0 | 0 | PASS |
-| `in.shadow:kill` | new build dies while replaying | failed | 1.0.0 (old) | 0 | 1 | PASS |
+| `in.shadow:kill` | new build dies while replaying | failed | 1.0.0 (old) | 0 | 0 | PASS |
 | `in.shadow:stall=3000` | new build hangs while replaying | failed | 1.0.0 (old) | 0 | 0 | PASS |
-| `in.pull:kill` | new build dies after GO, before handoff | failed | 1.0.0 (old) | 0 | 1 | PASS |
-| `in.state:kill` | new build dies receiving the state | failed | 1.0.0 (old) | 0 | 1 | PASS |
-| `in.state:stall=2000` | new build hangs receiving the state | failed | 1.0.0 (old) | 0 | 2 | PASS |
+| `in.pull:kill` | new build dies after GO, before handoff | failed | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.state:kill` | new build dies receiving the state | failed | 1.0.0 (old) | 0 | 0 | PASS |
+| `in.state:stall=2000` | new build hangs receiving the state | failed | 1.0.0 (old) | 0 | 1 | PASS |
 | `in.attached:kill` | new build dies right after taking the path | failed | 1.0.0 (old) | 0 | 0 | PASS |
 | `in.adopt:kill` | new build dies re-binding a client | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |
 | `in.cutover:kill` | new build dies after the handoff | rolled-back | 1.0.0 (old) | 0 | 0 | PASS |

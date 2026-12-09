@@ -1652,6 +1652,7 @@ static char ring_shm[BATON_MAX_NAME];
 #define FLIGHT_CAP 1024
 static baton_flight_t flight;
 static baton_cover_t  cover;
+static baton_quiet_t  quiet;  /* the policy's quiet rule, once batond names it */
 static bm_incident_t  inc;
 static pthread_mutex_t inc_lock = PTHREAD_MUTEX_INITIALIZER;
 static int            inc_ready;
@@ -1811,6 +1812,10 @@ static int report(const baton_shadow_t *sh, uint32_t overflow, bm_decision_t *d)
     rep.wait_live_us = sh->wait_live_max;
     rep.wait_new_op = sh->wait_new_op;
     rep.cover = cover;
+    rep.quiet_armed = quiet.armed;
+    rep.quiet_ms = baton_quiet_ms(&quiet, now_us());
+    rep.quiet_nloud = quiet.nloud;
+    rep.quiet_last = quiet.last_loud;
     if (g.batond < 0) {
         /* standalone: accept after 1000 clean ops */
         d->decision = sh->diverged ? DECIDE_ABORT : sh->replayed >= 1000 ? DECIDE_GO : DECIDE_CONTINUE;
@@ -1887,7 +1892,7 @@ static int incoming_run(void)
         return -errno;
     }
 
-    bm_decision_t d = { DECIDE_GO, 0, "" };
+    bm_decision_t d = { .decision = DECIDE_GO };
     baton_shadow_t sh;
     memset(&sh, 0, sizeof sh);
     int have_shadow = 0;
@@ -1899,6 +1904,7 @@ static int incoming_run(void)
         have_shadow = 1;
         sh.relax = g.relax;
         baton_cover_init(&cover, g.drv);
+        memset(&quiet, 0, sizeof quiet);
         if (baton_flight_init(&flight, FLIGHT_CAP))
             LOG("no memory for the flight recorder; an incident will have no recording");
         int rc = shadow_open(coid, &sh, &ring, &ring_bytes);
@@ -1917,6 +1923,7 @@ static int incoming_run(void)
                     if (flight.rec)
                         baton_flight_add(&flight, &sh, &rec);
                     baton_cover_add(&cover, &rec);
+                    baton_quiet_add(&quiet, &cover, &rec);
                 }
                 baton_shadow_step(&sh, &rec);
             }
@@ -1937,6 +1944,13 @@ static int incoming_run(void)
                 if (report(&sh, 0, &d) < 0) {
                     d.decision = DECIDE_ABORT;
                     strlcpy(d.reason, "lost batond", sizeof d.reason);
+                } else if (d.quiet_reg[0] && !quiet.armed) {
+                    d.quiet_reg[sizeof d.quiet_reg - 1] = 0;
+                    if (baton_quiet_arm(&quiet, &cover, d.quiet_reg, d.quiet_limit, now_us()))
+                        LOG("quiet rule names %s, which this driver does not describe", d.quiet_reg);
+                    else
+                        VLOG("waiting for %s to stay within +-%g before handing over", d.quiet_reg,
+                             d.quiet_limit);
                 }
                 if (d.decision != DECIDE_CONTINUE)
                     break;
