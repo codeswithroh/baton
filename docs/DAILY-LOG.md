@@ -610,3 +610,23 @@ Every roadmap section is DONE. Update docs/SUBMISSION.md and docs/VIDEO.md
 with today's numbers and one line on the quiet rule (a `quiet` line shows in
 the timeline before every handoff), then rerun `scripts/regress.sh` before
 recording.
+
+## Dec 12: Ember Horizon UI, regression, publish
+
+- Rebuilt the look of the landing page and the console from new Pinterest
+  references (style lock: `.tastemaker/style-lock.md`). One mood colour for
+  the system state drives both pages. Landing: a dot-matrix horizon that
+  tilts with the simulated pole, rings on handoff and swells under the
+  cursor; stage chips that light as the simulator reaches each stage; a nav
+  status pill with a live mini pole. Console: glass panels with mood rims, a
+  mood pill and header line, and a ring that crosses the panels from the
+  upgrade pipeline on every handoff, commit and refusal.
+- Checked against live QNX data in Chrome: bad (refused, red), good
+  (committed, green), rollout-bad (stopped, one path reverted). Phone width:
+  no sideways scroll at 390 px on either page.
+- `scripts/regress.sh`: PASS in 400 s. 13 of 13 scenarios on the first try;
+  soak 100 of 100 in 301 s, clients held median 459 us, p95 1,930 us;
+  both loops same pid, 0 motor errors, 0 sensor errors, 0 falls.
+- `make test`: 235 checks, 0 failed; dashboard server 0 failed.
+- docs/SUBMISSION.md and docs/VIDEO.md updated to these numbers. Budget for
+  recording `good`: the real 500 us policy, re-take on a host stall.

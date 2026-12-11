@@ -55,19 +55,31 @@ Around that core:
   every protocol step (17 cells); each must end with one owner, the right
   build, nothing left behind and the client still running.
 
-## Numbers (Baton only, QNX 8.0 in QEMU, Dec 8 regression)
+## Numbers (Baton only, QNX 8.0 in QEMU, Dec 12 regression)
 
 | what | result |
 |---|---|
-| Scenarios | 13 of 13 ended as designed (`scripts/regress.sh`); `good` needed 2 tries: the first rolled back on one 808 us op against its 500 us budget (emulator stall) |
+| Scenarios | 13 of 13 ended as designed, each on the first try (`scripts/regress.sh`), including unsigned, tampered, no-shadow and intruder pushes refused, audit chain verified, replay clean, coverage refusal, rollout and bad rollout |
 | Soak | 100 of 100 upgrades committed in 301 s |
-| Clients held per handoff (soak 100) | median 382 us, p95 806 us, worst 1,714 us |
-| Where the hold goes (mean) | snapshot 36, state 381, detach 2, re-bind 31 us |
-| Control loops across the whole regression | same processes, 0 motor errors, 0 sensor errors, 0 falls (81,670 and 81,640 cycles) |
-| Chaos matrix | 17 of 17 cells pass (83 s) |
-| Host tests | 205 checks, 0 failed |
+| Clients held per handoff (soak 100) | median 459 us, p95 1,930 us, worst 10,229 us (an emulator stall) |
+| Where the hold goes (mean) | snapshot 49, state 630, detach 10, re-bind 115 us |
+| Control loops across the whole regression | same processes, 0 motor errors, 0 sensor errors, 0 falls (79,530 and 79,520 cycles) |
+| Chaos matrix | 17 of 17 cells pass (Dec 8 run; needs the demo started with `CHAOS=1`) |
+| Host tests | 235 checks, 0 failed |
 
 These measure Baton and the demo's own software only.
+
+## The console and the landing page
+
+The live console (`host/dashboard/`) shows both pendulums, the driver fleet,
+the upgrade pipeline, the incident report and the audit chain from real target
+telemetry. The whole console takes one colour for the state of the system:
+ember when steady, blue while a push is in flight, green on commit, red on a
+refusal or rollback, and every handoff sends a ring across the panels from the
+pipeline outward. The landing page (`/site`) has a playable in-browser model
+of the demo: drag the pendulum, push any of the four builds, and watch the
+shadow build drawn as a ghost pole that falls on its own while the real one
+stays up.
 
 ## How we built it
 
@@ -115,7 +127,7 @@ command for pushing a build.
 ## Built with
 
 C, QNX SDP 8.0, resource managers, native message passing, pulses, slog2,
-QEMU, Raspberry Pi 5, Python (dashboard).
+QEMU, Python (console server), HTML canvas, GSAP (landing page).
 
 ---
 

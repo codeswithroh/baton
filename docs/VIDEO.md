@@ -43,23 +43,33 @@ Total: 2:50.
 
 - Scene 3: say "the whole pause", not a number, unless the number on screen
   is from that take.
-- Scene 8: read the counts from the take. Our regression on Dec 8:
+- Scene 8: read the counts from the take. Our regression on Dec 12:
   see "Numbers to quote" below. Say "same process, zero I/O errors"; both held in every run today.
 - Do not say "zero late cycles": the emulated VM has late cycles with no
   upgrade running too. The console splits them by cause.
 
-## Numbers to quote (Baton only, from docs/DAILY-LOG.md, Dec 8)
+## Numbers to quote (Baton only, from the Dec 12 regression)
 
 - 100 upgrades in a row, all committed, in 301 s; both loops kept their
-  process; 0 motor errors, 0 falls.
-- Clients held per handoff over those 100: median 382 us, p95 806 us.
-- Chaos matrix: 17 of 17 faults handled.
-- `bad` refused at the first wrong register write (write #61 on a fresh boot:
-  live wrote 20 N, the bad build would have written 2 N).
+  process; 0 motor errors, 0 sensor errors, 0 falls.
+- Clients held per handoff over those 100: median 459 us.
+- 13 of 13 scenarios ended as designed, each on the first try.
+- Chaos matrix: 17 of 17 faults handled (Dec 8).
+- `bad` refused at the first wrong register write: say the write number and
+  both values from the take, as the console shows them.
 
-## Open decision (needs Rohit)
+## Budget for `good` (decided Dec 12)
 
-`good` uses the policy's 500 us budget. On the emulated VM a host stall can
-exceed it, and the push then rolls back (correctly). Options: record until a
-take commits (it did on the first try in today's regression), or record
-`good` with `--budget-us 2000` and say the budget on screen.
+Record `good` at the policy's real 500 us budget, the same as the regression.
+It committed on the first try on Dec 12. If a take rolls back on a host stall,
+that is Baton doing its job: re-take for the main scene, and keep the
+rolled-back take as a possible extra shot. Close other apps before recording.
+
+## The look on camera
+
+The console takes one colour for the system state (ember steady, blue in
+flight, green committed, red refused or rolled back) and sends a ring across
+the panels on every handoff. Let each verdict sit for two seconds so the
+colour change reads. For the title card or an opener, the landing page at
+/site works: click "2.0.1-bad" in the hero and the ghost pole falls while the
+real one stays up.

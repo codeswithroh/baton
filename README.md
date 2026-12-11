@@ -11,6 +11,10 @@ their file descriptors the whole time and never notice.
 
 ![The Baton console: two balancing pendulums, the driver fleet, the upgrade in flight and the last verdict](docs/hero.png)
 
+The landing page (`/site` on the same server) has an in-browser model of the demo you can push builds at:
+
+![Baton landing page: a dot-matrix horizon and a playable simulator of the balance loop](docs/site-hero.png)
+
 ## Try it in 60 seconds
 
 With QNX SDP 8.0 and the QEMU VM set up once ([docs/BUILD.md](docs/BUILD.md)):
@@ -308,7 +312,7 @@ On the target, as root (the drivers attach under `/dev`):
 /data/baton/scenario.sh bad
 /data/baton/scenario.sh slow
 /data/baton/scenario.sh crash
-/data/baton/scenario.sh soak 100     # Dec 8: 100 of 100, clients held median 382 us
+/data/baton/scenario.sh soak 100     # Dec 12: 100 of 100, clients held median 459 us
 /data/baton/scenario.sh unsigned     # and tampered, noshadow, intruder, audit
 ```
 
