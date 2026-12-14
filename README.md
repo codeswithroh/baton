@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="https://baton-three-zeta.vercel.app">Live site</a> ·
+  <a href="https://www.youtube.com/watch?v=3RGk3YUjaOQ">Demo video</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="docs/codelab/live-upgrade-a-resource-manager.md">Codelab</a> ·
