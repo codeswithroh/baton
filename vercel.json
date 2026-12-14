@@ -1,6 +1,6 @@
 {
   "framework": null,
-  "buildCommand": "",
+  "buildCommand": "cp host/dashboard/index.html host/site/console.html",
   "installCommand": "",
   "outputDirectory": "host/site",
   "cleanUrls": true

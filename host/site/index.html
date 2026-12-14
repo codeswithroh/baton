@@ -401,7 +401,7 @@ footer { position: relative; padding: 120px 0 0; overflow: hidden; }
       <svg viewBox="0 0 18 18" aria-hidden="true"><line x1="2" y1="16" x2="16" y2="16" stroke="#3a3a42"/><g class="pole" id="navPole"><line x1="9" y1="15" x2="9" y2="3"/><circle cx="9" cy="3" r="2.2"/></g></svg>
       <b id="navVer">1.0.0</b><span class="st" id="navSt">serving</span>
     </a>
-    <a class="btn sm primary console-link magnet" href="/">Live console <span class="arr">→</span></a>
+    <a class="btn sm primary console-link magnet" href="/console">Live console <span class="arr">→</span></a>
   </div>
 </nav>
 
@@ -412,7 +412,7 @@ footer { position: relative; padding: 120px 0 0; overflow: hidden; }
     <h1 id="h1"><span class="ln"><span>Swap a running driver.</span></span><span class="ln"><span>Keep the machine moving.</span></span></h1>
     <p class="tag" data-hero>Shadow-checked. Handed over in microseconds. Rolled back on its own.</p>
     <div class="ctas" data-hero>
-      <a class="btn primary magnet" href="#sim">Try a push <span class="arr">→</span></a>
+      <a class="btn primary magnet console-link" href="/console">Try a push <span class="arr">→</span></a>
       <a class="btn magnet" href="#how">See how it works</a>
     </div>
   </div>
@@ -657,7 +657,7 @@ write #309 reg 0x04 (FORCE)
       <h2>One push, on your target.</h2>
       <p class="sub">Build with qcc, boot the QNX 8.0 image, start the demo, and push builds at it while it runs.</p>
       <div class="ctas">
-        <a class="btn primary magnet console-link" href="/">Open the live console <span class="arr">→</span></a>
+        <a class="btn primary magnet console-link" href="/console">Open the live console <span class="arr">→</span></a>
         <a class="btn magnet" href="#sim">Back to the simulator</a>
       </div>
       <div class="links-list">
@@ -700,10 +700,9 @@ const onVisible = (el, cb, th = 0) => new IntersectionObserver(([e]) => cb(e.isI
 /* ================================================================ links that depend on where the page is served */
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 $$(".console-link").forEach((a) => {
-  if (LOCAL) { a.href = "/"; return; }
-  // the hosted copy has no QNX VM behind it: send people to the code instead
-  a.href = "https://github.com/codeswithroh/baton#readme"; a.target = "_blank"; a.rel = "noopener";
-  a.innerHTML = (a.closest("nav") ? "GitHub" : "Get the code") + ' <span class="arr">→</span>';
+  // served by server.py: the console is "/" and shows the real QNX target;
+  // the hosted copy serves the console at /console with a simulated target in the page
+  a.href = LOCAL ? "/" : "/console";
 });
 $("#stripTrack").innerHTML += $("#stripTrack").innerHTML; // seamless marquee
 

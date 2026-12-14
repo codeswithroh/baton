@@ -5,3 +5,4 @@ __pycache__/
 .gstack/
 vm/
 .vercel
+host/site/console.html

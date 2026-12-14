@@ -1746,6 +1746,341 @@ $("tab-run").onclick = () => showTab("run");
 document.querySelectorAll("#runs button").forEach((b) => { b.onclick = () => runScenario(b.dataset.run); });
 
 /* ---------------------------------------------------- transport */
+/* ---------------------------------------------------- in-browser simulated target
+   The hosted copy of the console (Vercel) has no server and no QNX target behind it.
+   There, this plays the same simulated target as `server.py --demo`, in the page:
+   the same events, the same scenarios, marked SIMULATED. Served by server.py on
+   localhost it stays off and the console shows the real target. ?sim forces it on. */
+const SIM = !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || /[?&]sim\b/.test(location.search);
+if (SIM) (() => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pages = new Set();
+  const T0 = performance.now();
+  const ms = () => Math.round(performance.now() - T0);
+  const hist = [[], []];
+  let lastRegistry = null;
+  const fmt = (v, nd = 3) => (isFinite(+v) ? (+v).toFixed(nd) : String(v));
+  const hex = (n) => (n & 0xffff).toString(16);
+
+  function send(o) {
+    const data = JSON.stringify(o);
+    pages.forEach((es) => es.onmessage && es.onmessage({ data }));
+  }
+  function broadcast(o) {
+    if (o.src === "plant" && o.type === undefined) {
+      const h = hist[o.pole]; h.push([performance.now(), o.th]); if (h.length > 4000) h.shift();
+    }
+    if (o.type === "incident" && !("ang_deg" in o)) {
+      const h = hist[+(String(o.path).match(/(\d+)$/) || [0, 0])[1]] || [];
+      const t = performance.now() - (o.age_ms || 0);
+      let best = null;
+      for (const s of h) if (!best || Math.abs(s[0] - t) < Math.abs(best[0] - t)) best = s;
+      if (best && Math.abs(best[0] - t) <= 100) {
+        o.ang_deg = +(best[1] * 180 / Math.PI).toFixed(3);
+        o.ang_note = (o.age_ms ? `${o.age_ms} ms before save` : "at save time") + ` · ±${Math.max(1, Math.round(Math.abs(best[0] - t)))} ms`;
+      } else { o.ang_deg = null; o.ang_note = h.length ? "no sample near that moment" : "no plant data"; }
+    }
+    if (o.type === "registry") lastRegistry = o;
+    send(o);
+    if (o.type === "incident") setTimeout(() => send({ src: "dashboard", type: "summary", id: o.id, by: "template", text: summary(o) }), 500);
+  }
+  const runLine = (name, line) => broadcast({ src: "dashboard", type: "run", name, line });
+  const runDone = (name, rc) => broadcast({ src: "dashboard", type: "run", name, done: true, rc });
+
+  function summary(d) {
+    const drv = d.driver || "driver", frm = d.from || "the old build", to = d.to || "the new build", path = d.path || "its path";
+    const reason = (d.reason || "").trim().replace(/\.$/, ""), out = [];
+    if (d.outcome === "refused") {
+      out.push(`Baton refused ${drv} ${to} on ${path}.`);
+      if (d.has_values && d.op) out.push(`On ${d.op} #${d.seq} the running build wrote ${fmt(d.live)} ${d.unit} to ${d.reg}; the new build would have written ${fmt(d.new)} ${d.unit}.`);
+      else if (/coverage|traffic|not enough|too few/.test(reason)) out.push(`The shadow did not see enough to judge it: ${reason.replace(/^not enough \w+:\s*/, "")}.`);
+      else if (reason) out.push(`Reason: ${reason}.`);
+      out.push(`The new build never touched the ${drv}; ${frm} kept serving.`);
+    } else if (d.outcome === "rolled back") {
+      out.push(`Baton rolled back ${drv} ${to} on ${path}; ${frm} is serving again.`);
+      if (/crash|died|exit|signal|killed/.test(reason)) out.push(`The new build died and the standby took the path back. batond logged: ${reason}.`);
+      else if (d.worst_us > d.budget_us) {
+        out.push(`During the watch its slowest op took ${d.worst_us} us against a budget of ${d.budget_us} us.`);
+        if (d.wait_new_us) out.push(`Replay shows the new build busy-waits up to ${d.wait_new_us} us inside one op.`);
+      } else if (reason) out.push(`Reason: ${reason}.`);
+    }
+    if (d.recording && d.replay) out.push(`Replay it with: ${d.replay}.`);
+    return out.join(" ");
+  }
+
+  class Pole {
+    constructor(th, limit) { this.th0 = th; this.limit = limit; this.cycles = this.misses = 0; this.reset(); }
+    reset() { this.x = this.xd = this.thd = 0; this.th = this.th0; this.f = this.kick = 0; this.lo = this.hi = 0; }
+    step(f, dt) {
+      const M = 1, m = 0.25, l = 0.5, g = 9.81, st = Math.sin(this.th), ct = Math.cos(this.th);
+      const tmp = (f - 0.5 * this.xd + m * l * this.thd ** 2 * st) / (M + m);
+      const thdd = (g * st - ct * tmp) / (l * (4 / 3 - m * ct * ct / (M + m)));
+      const xdd = tmp - m * l * thdd * ct / (M + m);
+      this.x += this.xd * dt; this.xd += xdd * dt; this.th += this.thd * dt; this.thd += thdd * dt;
+    }
+    tick() {
+      const K = [-31.1873, -35.0455, -189.9571, -42.9084];
+      this.thd += this.kick; this.kick = 0;
+      let f = 0;
+      for (let c = 0; c < 20; c++) {
+        f = -(K[0] * this.x + K[1] * this.xd + K[2] * this.th + K[3] * this.thd);
+        f = Math.max(-this.limit, Math.min(this.limit, f));
+        for (let s = 0; s < 4; s++) this.step(f, 0.00025);
+        this.cycles++;
+      }
+      this.f = f; this.lo = Math.min(this.lo, f); this.hi = Math.max(this.hi, f);
+      return f;
+    }
+  }
+
+  const AUTO = ["rollout", "bad", "slow", "coverage", "rollout-bad", "crash"];
+  const MOTORS = ["/dev/motor0", "/dev/motor1"];
+  const D = {
+    poles: [new Pole(0.08, 20), new Pole(-0.06, 12)],
+    incidents: 0, npush: 0, nextpid: 4200, lastDivergence: null,
+    drv: new Map([["/dev/imu0", ["imu", "1.0.0", 4101]], ["/dev/motor0", ["motor", "1.0.0", 4102]],
+                  ["/dev/imu1", ["imu", "1.0.0", 4103]], ["/dev/motor1", ["motor", "1.0.0", 4104]]]),
+    extra: {}, manual: false, pending: null, current: null, currentManual: false, woke: false, wakeFn: null,
+  };
+  const state = () => ({ enabled: true, demo: true, running: D.current || D.pending, scenarios: ["good", "bad", "slow", "crash", "rollout", "rollout-bad", "coverage", "replay", "soak"] });
+  function command(c) {
+    if (c === "nudge1") D.poles[1].kick += 0.6;
+    else if (c === "nudge") D.poles[0].kick += 0.6;
+    else if (c === "reset") D.poles.forEach((p) => p.reset());
+  }
+  function request(name) {
+    if ((D.current && D.currentManual) || D.pending) return 409;
+    D.manual = true; D.pending = name; wake();
+    return 202;
+  }
+  function wake() { D.woke = true; if (D.wakeFn) D.wakeFn(); }
+  function waitWake(timeout) {
+    if (D.woke) { D.woke = false; return Promise.resolve(); }
+    return new Promise((r) => {
+      let t = 0;
+      D.wakeFn = () => { clearTimeout(t); D.wakeFn = null; D.woke = false; r(); };
+      if (timeout != null) t = setTimeout(() => { D.wakeFn = null; r(); }, timeout);
+    });
+  }
+
+  const ev = (push, kind, text) => broadcast({ src: "batond", type: "event", push, kind, t: ms(), text });
+  const note = (text) => ev(0, "rollout", text);
+  function handoff(push, what, us) {
+    const snap = Math.floor(us / 6), st = Math.floor(us / 2), det = Math.floor(us / 12);
+    broadcast({ src: "batond", type: "handoff", push, what, t: ms(), hold_us: us, snap_us: snap, state_us: st, detach_us: det, rebind_us: us - snap - st - det, prebound: 1 });
+  }
+  function coverage(push, path, to, lo, hi, n, need = "", ok = true, why = "") {
+    broadcast({ src: "batond", type: "coverage", push, t: ms(), path, to, seen: 2, declared: 6,
+      ops: `write ${n}, devctl GET_STATS 3`, missing: "open, close, read, devctl ENABLE, devctl SET_LIMIT, devctl SET_SLEW",
+      ranges: [{ reg: "FORCE", kind: "w", lo: +lo.toFixed(2), hi: +hi.toFixed(2), unit: "N", n }], need, ok, why });
+  }
+  function incident(push, path, frm, to, outcome, reason, kw = {}) {
+    const i = ++D.incidents;
+    broadcast(Object.assign({ src: "batond", type: "incident", id: i, push, t: ms(), path, driver: "motor", from: frm, to, outcome,
+      reason, op: "", seq: 0, detail: "", reg: "", unit: "", live: 0, new: 0, has_values: 0, age_ms: 0, ops: 0, recording: 1,
+      dir: `/var/baton/incidents/${i}`, replay: `baton replay ${i}`, wait_new_us: 0, wait_live_us: 0, budget_us: 500, worst_us: 0 }, kw));
+    return i;
+  }
+  function publish() {
+    const rows = [];
+    for (const [path, [driver, version, pid]] of D.drv) {
+      rows.push({ path, driver, version, pid, role: "owner" });
+      for (const [v2, p2, role] of D.extra[path] || []) rows.push({ path, driver, version: v2, pid: p2, role });
+    }
+    broadcast({ src: "batond", type: "registry", drivers: rows });
+  }
+  setInterval(() => {
+    D.poles.forEach((p, i) => {
+      const f = p.tick();
+      broadcast({ src: "plant", pole: i, x: +p.x.toFixed(4), th: +p.th.toFixed(4), f: +f.toFixed(3), fallen: +(Math.abs(p.th) > 0.6) });
+      broadcast({ src: "balance", id: i, cycles: p.cycles, misses: p.misses, errors: 0, imu_err: 0, motor_err: 0, errno: 0, force_mN: Math.trunc(f * 1000) });
+    });
+  }, 20);
+
+  async function push(path, to, mode = "good", watchMs = 5000, shadowS = 2.0) {
+    const p = ++D.npush, pole = D.poles[+path.slice(-1)];
+    const [drv, frm, opid] = D.drv.get(path);
+    const npid = ++D.nextpid, budget = mode === "crash" ? 5000 : 500;
+    pole.lo = pole.hi = pole.f;
+    ev(p, "spawn", `push ${frm} -> ${path}: started ${drv}-${to} (pid ${npid})`);
+    D.extra[path] = [[to, npid, "incoming"]];
+    if (mode !== "crash") {
+      ev(p, "shadow", `${to} (abi 2) is up; replaying live traffic from ${frm}`);
+      publish();
+      if (mode === "limit") pole.kick += 0.9;
+      await sleep(shadowS * 1000);
+      let live = +pole.f.toFixed(3), lo = pole.lo, hi = pole.hi;
+      if (mode === "bad" || mode === "limit") {
+        let neu, seq, why, detail;
+        if (mode === "bad") {
+          if (Math.abs(live) < 0.5) live = 3.5;
+          neu = Math.abs(live - 2.0) > 0.05 ? 2.0 : -2.0; seq = 812;
+          why = `write #812: register write differs (reg 0x04: live 0x${hex(Math.trunc(live * 1000))}, new 0x${hex(Math.trunc(neu * 1000))})`;
+          detail = `force command ${fmt(live)} N; FORCE: live wrote ${fmt(live)} N, ${to} wrote ${fmt(neu)} N`;
+        } else {
+          live = pole.limit; neu = 14.3; seq = 437;
+          why = `write #${seq}: FORCE: live wrote ${live} N, ${to} wrote ${neu} N`;
+          detail = `force command 14.300 N; limit ${pole.limit} N (DCMD_MOTOR_SET_LIMIT); FORCE: live wrote ${fmt(live)} N, ${to} wrote ${fmt(neu)} N`;
+        }
+        coverage(p, path, to, lo, hi, seq);
+        ev(p, "refused", `refused ${to}: ${why}`);
+        D.extra[path] = []; publish();
+        const i = incident(p, path, frm, to, "refused", why, { op: "write", seq, detail, reg: "FORCE", unit: "N", live, new: neu, has_values: 1, age_ms: 34, ops: seq });
+        D.lastDivergence = [i, to, seq];
+        ev(p, "refused", `${frm} never stopped serving ${path}`);
+        return "refused";
+      }
+      if (mode === "coverage") {
+        const why = `shadow saw FORCE from ${lo.toFixed(2)} to ${hi.toFixed(2)} N, needs -25 to 25 N`;
+        coverage(p, path, to, lo, hi, 300, "FORCE -25..25 N", false, why);
+        ev(p, "refused", `refused ${to}: not enough coverage: ${why}`);
+        D.extra[path] = []; publish();
+        incident(p, path, frm, to, "refused", "not enough coverage: " + why, { ops: 300 });
+        ev(p, "refused", `${frm} never stopped serving ${path}`);
+        return "refused";
+      }
+      coverage(p, path, to, lo, hi, 1997);
+      ev(p, "quiet", "quiet: FORCE has stayed within +-1 N for 1418 ms");
+      ev(p, "shadow", "shadow clean: 2000 ops replayed, 0 diverged; handing over");
+    } else { publish(); await sleep(1000); }
+    const held = 36 + (p * 7) % 13;
+    ev(p, "cutover", `cutover: ${to} owns ${path}; 1 connection(s) moved; clients held ${held} us`);
+    handoff(p, "cutover", held);
+    ev(p, "cutover", `watching ${to} for ${watchMs} ms (budget ${budget} us per op); ${frm} on standby`);
+    D.drv.set(path, [drv, to, npid]); D.extra[path] = [[frm, opid, "standby"]]; publish();
+    if (mode === "slow") {
+      await sleep(300);
+      pole.misses++;
+      ev(p, "budget", `budget miss: an op on ${path} took 2071 us (budget 500 us)`);
+      ev(p, "rollback", `rolling back to ${frm}: over budget`);
+      ev(p, "rollback", `rolled back: ${frm} is serving ${path} again; ${to} retired`);
+      D.drv.set(path, [drv, frm, opid]); D.extra[path] = []; publish();
+      incident(p, path, frm, to, "rolled back", `over budget: an op on ${path} took 2071 us (budget 500 us)`, { ops: 2000, worst_us: 2071, wait_new_us: 2000 });
+      return "rolled back";
+    }
+    if (mode === "crash") {
+      await sleep(1500);
+      const why = `${to} killed by signal 11 during the watch window`;
+      ev(p, "rollback", why);
+      ev(p, "rollback", `rolled back: ${frm} resumed ${path} from its cutover state`);
+      D.drv.set(path, [drv, frm, opid]); D.extra[path] = []; publish();
+      incident(p, path, frm, to, "rolled back", why, { recording: 0, replay: "", budget_us: 5000 });
+      return "rolled back";
+    }
+    await sleep(watchMs);
+    ev(p, "commit", `committed: ${to} is live on ${path} (0 budget misses in ${watchMs} ms watch)`);
+    D.extra[path] = [[frm, opid, "relay"]]; publish();
+    return "committed";
+  }
+
+  async function rollout(to, bad = false) {
+    note(`rollout plan ${to}: ${MOTORS[0]} (canary), ${MOTORS.slice(1).join(", ")}`);
+    await sleep(600);
+    const done = [];
+    for (let i = 0; i < MOTORS.length; i++) {
+      const path = MOTORS[i], canary = i === 0, watch = canary ? 6000 : 3000;
+      note(`rollout push ${path} ${to}: ${canary ? "canary, " : ""}watch ${watch} ms`);
+      const prev = D.drv.get(path)[1];
+      const out = await push(path, to, bad && path === "/dev/motor1" ? "limit" : "good", watch);
+      if (out === "committed") { note(`rollout ok ${path} ${to}: committed`); done.push([path, prev]); await sleep(600); continue; }
+      const n = done.length;
+      note(`rollout fail ${path} ${to}: ${out}; reverting ${n} path${n === 1 ? "" : "s"}`);
+      await sleep(800);
+      for (const [rp, rv] of done.slice().reverse()) {
+        note(`rollout revert ${rp} ${rv}: from ${to}`);
+        await push(rp, rv, "good", 2000, 1.5);
+        note(`rollout reverted ${rp} ${rv}`);
+      }
+      note(n ? `rollout done ${to}: stopped; ${n} path${n === 1 ? "" : "s"} reverted, ${MOTORS.length - n} untouched` : `rollout done ${to}: stopped; nothing changed`);
+      return 1;
+    }
+    note(`rollout done ${to}: committed on ${MOTORS.length} paths`);
+    return 0;
+  }
+
+  const SCEN = {
+    good: () => push("/dev/motor0", D.drv.get("/dev/motor0")[1] !== "2.0.0" ? "2.0.0" : "1.0.0"),
+    bad: () => push("/dev/motor0", "2.0.1-bad", "bad"),
+    slow: () => push("/dev/motor0", "2.0.2-slow", "slow"),
+    crash: () => push("/dev/motor0", "2.0.3-crash", "crash", 15000),
+    coverage: () => push("/dev/motor0", "2.0.0", "coverage", 5000, 3.0),
+    rollout: () => rollout(MOTORS.every((m) => D.drv.get(m)[1] === "2.0.0") ? "1.0.0" : "2.0.0"),
+    "rollout-bad": () => rollout("2.1.0", true),
+    replay: async () => {
+      if (!D.lastDivergence) { runLine("replay", "no incident with a divergence yet: run 'bad' first"); return 1; }
+      const [i, ver, seq] = D.lastDivergence;
+      for (const line of [`replaying incident ${i} (${seq} ops) with motor-${ver}`, `diverged at write #${seq}, same as the live shadow`,
+        "", "the same recording, replayed with 2.0.0:", `replaying incident ${i} (${seq} ops) with motor-2.0.0`, `${seq} ops replayed, 0 diverged`]) {
+        runLine("replay", line); await sleep(400);
+      }
+      return 0;
+    },
+    soak: async (n = 10) => {
+      const t = performance.now();
+      for (let k = 1; k <= n; k++) {
+        const v = D.drv.get("/dev/motor0")[1] === "2.0.0" ? "1.0.0" : "2.0.0";
+        runLine("soak", `=== upgrade ${k} of ${n}: -> ${v}`);
+        await push("/dev/motor0", v, "good", 500, 0.6);
+      }
+      runLine("soak", `soak: ${n} of ${n} upgrades committed in ${Math.round((performance.now() - t) / 1000)} s`);
+      return 0;
+    },
+  };
+
+  (async function runner() {
+    let n = 0;
+    await sleep(3000);
+    for (;;) {
+      await waitWake(D.manual ? null : 4000);
+      let name = D.pending, manual = true;
+      D.pending = null;
+      if (name == null) {
+        if (D.manual) continue;
+        name = AUTO[n++ % AUTO.length]; manual = false;
+      }
+      D.current = name; D.currentManual = manual;
+      runLine(name, `demo: simulating '${name}'${manual ? "" : " (auto story; press a scenario key to take over)"}`);
+      let rc = 0;
+      try { const r = await SCEN[name](); rc = typeof r === "number" ? r : 0; }
+      catch (e) { runLine(name, "demo error: " + e); rc = 1; }
+      D.current = null;
+      runDone(name, rc);
+    }
+  })();
+  publish();
+
+  window.EventSource = class {
+    constructor() {
+      pages.add(this);
+      setTimeout(() => {
+        this.onopen && this.onopen();
+        const hi = (o) => this.onmessage && this.onmessage({ data: JSON.stringify(o) });
+        hi({ src: "dashboard", demo: true, run: state() });
+        if (lastRegistry) hi(lastRegistry);
+      }, 60);
+    }
+    close() { pages.delete(this); }
+  };
+  const realFetch = window.fetch.bind(window);
+  const json = (code, o) => new Response(JSON.stringify(o), { status: code, headers: { "Content-Type": "application/json" } });
+  window.fetch = async (url, opt) => {
+    const u = new URL(url, location.href);
+    if (u.pathname === "/run") return json(200, state());
+    if (u.pathname.startsWith("/run/")) {
+      const name = decodeURIComponent(u.pathname.slice(5));
+      if (!SCEN[name]) return json(404, { error: "unknown scenario" });
+      const code = request(name), st = state();
+      if (code === 409) st.error = `${st.running || "a scenario"} is still running`;
+      return json(code, st);
+    }
+    if (u.pathname === "/nudge") { command(u.searchParams.get("pole") === "1" ? "nudge1" : "nudge"); return new Response(null, { status: 204 }); }
+    if (u.pathname === "/reset") { command("reset"); return new Response(null, { status: 204 }); }
+    return realFetch(url, opt);
+  };
+  // the hosted landing page is at "/", not "/site"
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) document.querySelectorAll('a[href="/site"]').forEach((a) => (a.href = "/"));
+})();
+
 function connect() {
   const es = new EventSource("/events");
   const set = (cls, t) => { $("conn").className = "conn " + cls; $("conntext").textContent = t; };
