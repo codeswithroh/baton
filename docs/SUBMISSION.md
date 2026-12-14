@@ -4,6 +4,8 @@
 
 **Tagline:** Hand a running QNX driver to its new version without missing a deadline.
 
+**Links:** site https://baton-three-zeta.vercel.app · code https://github.com/codeswithroh/baton · codelab PR https://github.com/qnx/codelabs/pull/126
+
 **Category:** Low-level Software
 **Bonus:** Best use of QNX-specific Technologies (Best Codelab entered via a
 PR to github.com/qnx/codelabs)
