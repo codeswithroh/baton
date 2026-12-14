@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="100%" r="70%"><stop offset="0" stop-color="#4cc9ff" stop-opacity=".22"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset=".35" stop-color="#ffffff"/><stop offset="1" stop-color="#8a8a93"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a3a3f"/><stop offset=".6" stop-color="#111113"/></linearGradient>
+  </defs>
+  <rect width="1200" height="300" rx="24" fill="#000"/>
+  <rect width="1200" height="300" rx="24" fill="url(#g)"/>
+  <g stroke="#ffffff" stroke-opacity=".09" fill="none">
+    <path d="M0 250 C300 210 450 280 600 230 S900 200 1200 250"/><path d="M0 270 C300 235 450 295 600 255 S900 225 1200 270"/>
+    <path d="M0 230 C300 190 450 260 600 205 S900 175 1200 230"/><path d="M0 210 C300 170 450 240 600 180 S900 150 1200 210"/>
+  </g>
+  <rect x="402" y="96" width="96" height="96" rx="26" fill="url(#tile)" stroke="#ffffff" stroke-opacity=".25"/>
+  <path d="M428 168 L466 130" stroke="#fff" stroke-width="10" stroke-linecap="round"/><circle cx="474" cy="122" r="10" fill="#fff"/>
+  <text x="526" y="170" font-family="Inter, Helvetica, Arial, sans-serif" font-size="84" font-weight="600" letter-spacing="-3" fill="url(#t)">baton</text>
+  <text x="600" y="240" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="17" letter-spacing="3" fill="#a1a1aa">LIVE DRIVER UPGRADES FOR QNX 8.0</text>
+</svg>

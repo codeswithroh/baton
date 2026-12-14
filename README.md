@@ -1,21 +1,80 @@
-# Baton
+<p align="center">
+  <img src="docs/banner.svg" alt="Baton: live driver upgrades for QNX 8.0" width="100%">
+</p>
 
-**Hand a running QNX driver to its new version without missing a deadline.**
+<p align="center">
+  <b>Swap a running QNX driver for its new version. The machine keeps moving.</b><br>
+  If the new build misbehaves, the old one takes everything back.
+</p>
 
-Baton is live upgrade for QNX 8.0 resource-manager drivers. A new build of a
-driver starts next to the running one, proves itself against the live
-traffic, takes over the driver's state, its open connections and its
-pathname, and is watched until it has earned its place. If it misbehaves,
-the old build takes everything back. The applications using the driver keep
-their file descriptors the whole time and never notice.
+<p align="center">
+  <a href="https://baton-three-zeta.vercel.app"><img alt="Live site" src="https://img.shields.io/badge/live%20site-baton--three--zeta.vercel.app-111?style=flat-square&logo=vercel"></a>
+  <img alt="QNX 8.0" src="https://img.shields.io/badge/QNX-SDP%208.0-4cc9ff?style=flat-square">
+  <img alt="Language C" src="https://img.shields.io/badge/C-qcc%20%2B%20make-555?style=flat-square&logo=c">
+  <img alt="Soak 100 of 100" src="https://img.shields.io/badge/soak-100%2F100%20committed-34d399?style=flat-square">
+  <img alt="Chaos 17 of 17" src="https://img.shields.io/badge/chaos%20matrix-17%2F17%20pass-34d399?style=flat-square">
+  <img alt="Host tests 235" src="https://img.shields.io/badge/host%20tests-235%20pass-34d399?style=flat-square">
+  <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square"></a>
+</p>
 
-![The Baton console: two balancing pendulums, the driver fleet, the upgrade in flight and the last verdict](docs/hero.png)
+<p align="center">
+  <a href="https://baton-three-zeta.vercel.app">Live site</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="docs/codelab/live-upgrade-a-resource-manager.md">Codelab</a> ·
+  <a href="docs/BUILD.md">Build guide</a> ·
+  <a href="docs/SUBMISSION.md">Hackathon write-up</a>
+</p>
 
-The landing page (`/site` on the same server) has an in-browser model of the demo you can push builds at:
+![The Baton live console: KPIs, two balancing pendulums on QNX 8.0, and the upgrade in flight](docs/console-overview.png)
 
-![Baton landing page: a dot-matrix horizon and a playable simulator of the balance loop](docs/site-hero.png)
+## Contents
 
-## Try it in 60 seconds
+- [What it does](#what-it-does)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Why this matters](#why-this-matters)
+- [Architecture](#architecture)
+- [How it works](#how-it-works)
+- [Demo scenarios](#demo-scenarios)
+- [Staged rollout](#staged-rollout)
+- [Trust](#trust)
+- [When an upgrade fails](#when-an-upgrade-fails)
+- [Proven against faults](#proven-against-faults)
+- [Build and run](#build-and-run)
+- [Where QNX is used](#where-qnx-is-used)
+- [Codelab](#codelab)
+- [What the numbers mean](#what-the-numbers-mean)
+- [Limits](#limits)
+- [License](#license)
+
+## What it does
+
+Baton does live upgrades of QNX 8.0 resource-manager drivers. The new build
+starts next to the running one and proves itself against live traffic. It
+then takes over the driver's state, its open connections and its pathname,
+and it is watched until it has earned its place. Applications keep their
+file descriptors the whole time and never notice.
+
+| A good build is committed | A units bug is refused before it reaches the motor |
+|---|---|
+| ![Committed upgrade with the clients-held bar](docs/console-committed.png) | ![Incident report: live wrote 20 N, the new build would have written 2 N](docs/console-incident.png) |
+
+## Features
+
+| | |
+|---|---|
+| **Shadow on real traffic** | The new build replays every op and register access of the running one; the first differing write refuses it. |
+| **Handoff in one message** | State, open connections and the pathname move together. Clients are held for about half a millisecond (median 459 µs over 100 upgrades). |
+| **Watch and take back** | Each op is timed against a budget. A miss or a crash hands everything back to the old build, live. |
+| **Staged rollout** | Canary first, health checks, and an automatic revert when any path fails. |
+| **Signed, policy-checked builds** | Ed25519 signatures, a per-path policy, least privilege and a hash-chained audit log. |
+| **Incidents you can replay** | Every refusal saves a flight recording. `baton replay` reproduces it offline, in engineering units. |
+| **Live console** | A web console with a sidebar, KPIs, hover help, a guided tour and one-key scenarios. |
+
+![The landing page: a live canyon hero and a playable simulator](docs/site-hero.png)
+
+## Quick start
 
 With QNX SDP 8.0 and the QEMU VM set up once ([docs/BUILD.md](docs/BUILD.md)):
 
@@ -141,6 +200,9 @@ during the handoff is killed after 500 ms, which releases the other side.
 
 ## Demo scenarios
 
+<details>
+<summary>14 scripted scenarios, from a good push to a bad fleet rollout</summary>
+
 The demo has a simulated cart-pole: `plant` exposes its sensors and its force
 actuator as device registers in shared memory, exactly where a board exposes
 MMIO. `imu` and `motor` are Baton drivers for those registers. `balance` is a
@@ -163,6 +225,8 @@ late cycles.
 | `coverage` | 2.0.0 with `--cover FORCE=-25..25` (the motor's limit is 20 N) | **refused**: shadow never saw forces that large |
 | `rollout` | `baton rollout` of 2.0.0 to `/dev/motor0` (canary) and `/dev/motor1` | canary watched 5 s, then the rest: **committed on 2 paths** |
 | `rollout-bad` | `baton rollout` of 2.1.0, whose state migration drops a non-default force limit | canary (20 N, the default) commits; `/dev/motor1` (12 N) **refused in shadow**; the canary is **pushed back** to its previous build |
+
+</details>
 
 ## Staged rollout
 
@@ -342,6 +406,9 @@ or Linux, and for QEMU and Raspberry Pi 5 targets.
 
 ## Where QNX is used
 
+<details>
+<summary>Every QNX mechanism Baton uses, file by file</summary>
+
 | file | QNX mechanism |
 |---|---|
 | `lib/qnx_resmgr.c` `path_attach()` | `resmgr_attach()` of an already-served path: the newest plain registration resolves first, so the new build takes every new `open()` |
@@ -355,6 +422,8 @@ or Linux, and for QEMU and Raspberry Pi 5 targets.
 | `batond/batond.c` | single-threaded `MsgReceive` loop, deferred replies, timer and child-exit pulses, `_PULSE_CODE_DISCONNECT` to notice any driver dying, `ConnectClientInfoExt` (push group, driver uid), `TimerTimeout`, `posix_spawn`, hash-chained audit log mirrored to **slog2** |
 | `lib/qnx_resmgr.c` `pull_from()`, `on_done()` | handoff requested asynchronously (accept, then `BM_DONE`) so neither build is ever reply-blocked on the other while the other is reply-blocked on it: either can be killed at any step |
 | `apps/balance/balance.c` | `SCHED_FIFO` loop driven by a timer pulse, `ClockCycles` deadlines |
+
+</details>
 
 ## Codelab
 
@@ -374,6 +443,9 @@ during a handoff, budget misses of *our* driver, and late cycles of *our*
 control loop. None of it measures QNX itself or compares it with another OS.
 
 ## Limits
+
+<details>
+<summary>What Baton does not do yet</summary>
 
 - Driver ops must be deterministic in their state, input and register reads.
   Interrupt-driven state needs an export hook. That is planned and not done.
@@ -401,6 +473,8 @@ control loop. None of it measures QNX itself or compares it with another OS.
 - If the process a client's connection lives in is killed outright (not
   upgraded), that client must reopen the device, as after any driver crash.
 
+</details>
+
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). Built for the QNX hackathon on QNX SDP 8.0 (non-commercial licence).
