@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Baton · Live console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111'/%3E%3Cpath d='M9 23 L20 12' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='22' cy='10' r='3' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -60,29 +61,6 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding:
   .colC { grid-column: 1 / -1; }
 }
 @media (max-width: 1079px) { .bar { padding: 8px 16px; } .crumbs { display: none; } }
-/* one screen, no scrolling: 1920x1080 and down to 1440x820 */
-@media (min-width: 1440px) and (min-height: 820px) {
-  html, body { height: 100%; }
-  body { display: flex; flex-direction: column; overflow: hidden; }
-  .bar { position: static; flex: none; }
-  main { flex: 1 1 0; min-height: 0; width: 100%; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, 1.08fr); padding: 12px 24px; }
-  .colC { grid-column: auto; }
-  .col { min-height: 0; }
-  .grow { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-  .grow > .scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
-  .grow .log.fill { flex: 1 1 0; max-height: none; min-height: 0; }
-  .poles { flex: 1 1 0; min-height: 0; }
-  .cvbox { flex: 1 1 0; height: auto; min-height: 160px; }
-  .chart canvas { height: 96px; }
-  #chaos { flex: 0 1 auto; min-height: 0; overflow: auto; max-height: 40%; }
-  /* a long incident report scrolls inside its panel; the timeline keeps room */
-  #incident { flex: 0 1 auto; min-height: 0; overflow: auto; max-height: 62%; }
-  .colC > .grow { min-height: 150px; }
-  .log.ilog { max-height: 110px; }
-  .tc .sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .refusals div:nth-child(n+2) { display: none; }
-}
-
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px 18px; min-width: 0; position: relative; }
 .ph { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex: none; }
 .ph h2 { margin: 0; font: 500 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
@@ -442,186 +420,436 @@ button:focus-visible, .navlink:focus-visible { outline-color: var(--mood); }
 @media (max-width: 1600px) { .crumbs .chip:not(.demo) { display: none; } }
 @media (max-width: 1500px) { .runs > .label, .runs .sep { display: none; } .runstat { max-width: 150px; } .bar { gap: 8px 12px; } }
 </style>
+<style id="shell">
+/* ===== Baton console shell · monochrome, matches the landing page; state colours carry meaning only ===== */
+@property --mood { syntax: "<color>"; inherits: true; initial-value: #e8e8ea; }
+:root { --bg: #000; --surface: #0e0e10; --surface-2: #151517; --border: rgba(255,255,255,.08); --border-strong: rgba(255,255,255,.16);
+  --text: #f5f5f6; --dim: #a1a1aa; --faint: #8a8a93; --mood: #e8e8ea; --side: 252px; --ease: cubic-bezier(.22,1,.36,1); scroll-behavior: smooth; scroll-padding-top: 84px; }
+:root[data-mood="idle"] { --mood: #e8e8ea; }
+html, body { height: auto !important; background: var(--bg); }
+body { display: block !important; overflow-x: hidden !important; overflow-y: auto !important; font-size: 14px; }
+body::before { background: radial-gradient(900px 500px at 70% -10%, color-mix(in srgb, var(--mood) 9%, transparent), transparent 70%) !important; }
+svg use { pointer-events: none; }
+.mono { font-family: var(--mono); }
+kbd { font: 500 10.5px var(--mono); color: var(--dim); border: 1px solid var(--border-strong); border-radius: 5px; padding: 1px 5px; background: rgba(255,255,255,.03); }
+
+/* sidebar */
+.side { position: fixed; z-index: 30; inset: 12px auto 12px 12px; width: var(--side); display: flex; flex-direction: column; gap: 14px; padding: 18px 14px 14px; border-radius: 22px; background: linear-gradient(180deg, #0f0f11, #08080a); border: 1px solid var(--border); overflow-y: auto; transition: transform .5s var(--ease); }
+.sbrand { display: flex; align-items: center; gap: 11px; padding: 2px 8px 6px; text-decoration: none; font: 600 13px var(--mono); letter-spacing: .2em; }
+.sbrand small { display: block; font: 400 11px var(--sans); letter-spacing: 0; color: var(--faint); margin-top: 3px; }
+.sbrand .logo { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(160deg, #3a3a3f, #111113 60%); border: 1px solid rgba(255,255,255,.2); box-shadow: 0 0 24px color-mix(in srgb, var(--mood) 25%, transparent); transition: box-shadow .9s; }
+.sbrand .logo svg { width: 16px; height: 16px; color: #fff; }
+.side .conn { display: flex; align-items: center; gap: 8px; margin: 0 4px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,.02); font: 500 12px var(--mono); color: var(--dim); cursor: default; }
+.side .conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.side .conn.live .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(52,211,153,.15); animation: pulse 2s infinite; }
+.side .conn.down .dot { background: var(--bad); }
+.side .chip.demo { margin-left: auto; font: 600 9.5px var(--mono); letter-spacing: .08em; padding: 3px 6px; border-radius: 6px; color: #000; background: #f5a524; border: 0; display: none; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(52,211,153,0); } }
+.snav { display: flex; flex-direction: column; gap: 2px; }
+.sgrp { font: 500 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: #6c6c74; padding: 14px 12px 6px; }
+.snav a, .sfoot a, .sfoot button { position: relative; display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 11px; font: 500 13.5px var(--sans); color: var(--dim); text-decoration: none; border: 1px solid transparent; background: none; text-align: left; width: 100%; cursor: pointer; transition: color .25s, background .25s, border-color .25s; }
+.snav svg, .sfoot svg, .iconbtn svg, .menubtn svg, .btn svg, .kpi .k svg, .crumb svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.snav a:hover, .sfoot a:hover, .sfoot button:hover { color: #fff; background: rgba(255,255,255,.04); }
+.snav a.on { color: #fff; background: linear-gradient(90deg, rgba(255,255,255,.1), rgba(255,255,255,.03)); border-color: var(--border); }
+.snav a.on::before { content: ""; position: absolute; left: -14px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--mood); box-shadow: 0 0 10px var(--mood); transition: background .9s; }
+.nbadge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--bad); color: #000; font: 600 11px/20px var(--mono); text-align: center; }
+.spromo { margin-top: auto; padding: 16px; border-radius: 16px; border: 1px solid var(--border); background: radial-gradient(240px 140px at 0% 0%, color-mix(in srgb, var(--mood) 14%, transparent), transparent), #0c0c0e; }
+.spromo b { font-size: 14px; font-weight: 500; }
+.spromo p { margin: 6px 0 12px; font-size: 12.5px; color: var(--faint); line-height: 1.45; }
+.sfoot { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--border); padding-top: 10px; }
+
+/* content + top bar */
+.content { margin-left: calc(var(--side) + 24px); min-width: 0; position: relative; z-index: 1; }
+.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 14px; height: 68px; padding: 0 28px 0 16px; background: rgba(0,0,0,.6); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); border-bottom: 1px solid transparent; transition: border-color .3s; }
+.top.solid { border-bottom-color: var(--border); }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--mood) 70%, transparent), transparent); opacity: .6; }
+.crumb { display: flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--faint); }
+.crumb svg { width: 14px; height: 14px; transform: rotate(-90deg); }
+.crumb b { color: #fff; font-weight: 500; }
+.menubtn { display: none; }
+.moodpill { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--mood) 45%, transparent); background: color-mix(in srgb, var(--mood) 8%, transparent); font: 600 11px var(--mono); letter-spacing: .1em; color: var(--mood); transition: color .9s, border-color .9s, background .9s; }
+.moodpill i { width: 7px; height: 7px; border-radius: 50%; background: var(--mood); box-shadow: 0 0 10px var(--mood); }
+:root[data-mood="run"] .moodpill i { animation: blinkk 1s infinite; }
+@keyframes blinkk { 50% { opacity: .3; } }
+.runstat { font: 500 12px var(--mono); color: var(--dim); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runstat.now { color: #4cc9ff; } .runstat.ok { color: var(--ok); } .runstat.bad { color: var(--bad); }
+.spacer { flex: 1; }
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 999px; font: 500 13.5px var(--sans); color: var(--text); border: 1px solid var(--border-strong); background: rgba(255,255,255,.03); cursor: pointer; white-space: nowrap; transition: background .25s, border-color .25s, box-shadow .4s, transform .3s var(--ease); }
+.btn:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.28); }
+.btn:active { transform: scale(.97); }
+.btn.primary { background: #fff; color: #000; border-color: #fff; }
+.btn.primary:hover { background: #fff; box-shadow: 0 0 34px rgba(255,255,255,.25); }
+.btn.sm { height: 34px; padding: 0 13px; font-size: 12.5px; }
+.btn .chev { width: 14px; height: 14px; transition: transform .3s var(--ease); }
+.pushmenu { position: relative; }
+.pushmenu.open .chev { transform: rotate(180deg); }
+.iconbtn { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; border: 1px solid var(--border-strong); background: rgba(255,255,255,.03); color: var(--dim); cursor: pointer; transition: color .25s, background .25s; padding: 0; }
+.iconbtn:hover { color: #fff; background: rgba(255,255,255,.08); }
+.pm { position: absolute; right: 0; top: calc(100% + 10px); width: 360px; padding: 8px; border-radius: 18px; background: rgba(14,14,16,.96); backdrop-filter: blur(20px); border: 1px solid var(--border-strong); box-shadow: 0 30px 80px rgba(0,0,0,.7); transform-origin: top right; animation: pop .28s var(--ease); }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.97); } }
+.pm button { font-family: var(--sans); display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border-radius: 12px; border: 0; background: none; text-align: left; color: var(--text); cursor: pointer; transition: background .2s; }
+.pm button:hover, .pm button:focus-visible { background: rgba(255,255,255,.06); outline: none; }
+.pm button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.pm .ic { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; background: #18181b; border: 1px solid var(--border); flex: none; }
+.pm .ic i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 10px var(--c); }
+.pm b { display: block; font-size: 13px; font-weight: 500; } .pm span.d { display: block; font-size: 11.5px; color: var(--faint); }
+.pm kbd { margin-left: auto; }
+.pm .pmh { padding: 8px 12px 6px; font: 500 10.5px var(--mono); letter-spacing: .12em; color: #6c6c74; text-transform: uppercase; }
+
+/* sections */
+main { display: block !important; max-width: 1480px !important; margin: 0 !important; padding: 8px 28px 40px 16px !important; }
+.sec { padding-top: 28px; scroll-margin-top: 80px; }
+.sh { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin: 22px 0 16px; }
+.sh h2 { margin: 0; font: 500 24px/1.2 var(--sans); letter-spacing: -.02em; color: #fff; }
+.sh p { margin: 6px 0 0; max-width: 720px; font-size: 13.5px; color: var(--faint); }
+.hello { display: flex; justify-content: space-between; align-items: flex-end; padding: 30px 32px; border-radius: 24px; border: 1px solid var(--border); background: radial-gradient(700px 260px at 100% 0%, color-mix(in srgb, var(--mood) 12%, transparent), transparent 70%), linear-gradient(180deg, #111113, #08080a); position: relative; overflow: hidden; transition: background .9s; }
+.hello::after { content: ""; position: absolute; left: 10%; right: 10%; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent); }
+.hello h1 { margin: 0; font: 500 34px/1.1 var(--sans); letter-spacing: -.03em; background: linear-gradient(180deg, #fff 40%, #a1a1aa); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hello p { margin: 10px 0 18px; max-width: 640px; color: var(--dim); font-size: 14.5px; }
+.steps { display: flex; gap: 8px; flex-wrap: wrap; }
+.steps a { display: inline-flex; align-items: center; gap: 9px; height: 36px; padding: 0 14px 0 6px; border-radius: 999px; border: 1px solid var(--border-strong); text-decoration: none; font-size: 13px; color: #d4d4d8; transition: background .25s, border-color .25s, transform .3s var(--ease); }
+.steps a:hover { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.28); transform: translateY(-1px); }
+.steps i { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 11px var(--mono); font-style: normal; background: #fff; color: #000; }
+.kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.kpi { position: relative; padding: 18px 18px 16px; border-radius: 18px; border: 1px solid var(--border); background: linear-gradient(180deg, #111113, #0a0a0b); overflow: hidden; cursor: default; transition: border-color .3s, transform .4s var(--ease); }
+.kpi:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+.kpi .k { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); }
+.kpi .k svg { width: 15px; height: 15px; color: var(--faint); }
+.kpi > b { display: block; margin: 14px 0 6px; font: 400 32px/1 var(--sans); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: #fff; }
+.kpi > b.ok { color: var(--ok); } .kpi > b.bad { color: var(--bad); }
+.kpi .s { font-size: 12px; color: var(--faint); }
+.kpi .s span { color: var(--dim); }
+body.loading .kpi > b { color: transparent !important; background: linear-gradient(90deg, #18181b 25%, #26262a 50%, #18181b 75%); background-size: 200% 100%; border-radius: 8px; animation: shim 1.2s infinite; }
+@keyframes shim { to { background-position: -200% 0; } }
+.g-plant { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.g-up { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr); gap: 12px; align-items: start; }
+.g-audit { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+#sec-fleet .panel, #incident, #chaos { margin-top: 0; }
+#chaos { margin-top: 12px; }
+.panel { background: linear-gradient(180deg, #111113, #0a0a0b) !important; border: 1px solid var(--border) !important; border-radius: 20px !important; padding: 18px 20px 20px !important; transition: border-color .9s, box-shadow .9s; }
+.panel:hover { border-color: var(--border-strong) !important; }
+.ph h2 { font: 500 12px var(--mono) !important; letter-spacing: .12em; color: #e4e4e7 !important; }
+.ph h2[data-tip], .label[data-tip] { cursor: help; text-decoration: underline dotted rgba(255,255,255,.25); text-underline-offset: 4px; }
+.log.fill { max-height: 420px; min-height: 260px; overflow: auto; }
+.cvbox { height: 260px !important; }
+.ivoid { padding: 22px; border-radius: 14px; border: 1px dashed var(--border-strong); color: var(--faint); font-size: 13.5px; }
+.ivoid b { color: #fff; font-weight: 500; display: block; margin-bottom: 4px; }
+.foot { margin: 40px 0 0; font-size: 12px; color: var(--faint); text-align: center; }
+.foot a { color: var(--dim); }
+
+.g-audit .trust { grid-template-columns: 1fr !important; }
+.g-audit .tc .sub { display: block !important; -webkit-line-clamp: unset !important; }
+#sec-fleet .panel { overflow-x: auto; }
+#cov-rng { overflow: hidden; } .rng { flex-wrap: wrap; } .rng .rv { white-space: normal !important; }
+/* push list */
+.runs { display: grid !important; gap: 7px !important; }
+.runs .sep { width: auto !important; height: auto !important; background: none !important; margin: 10px 0 2px !important; font: 500 10.5px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: #6c6c74; }
+.runs button { font-family: var(--sans) !important; position: relative; display: flex !important; align-items: center; gap: 12px !important; width: 100%; padding: 11px 13px !important; border-radius: 14px !important; border: 1px solid var(--border) !important; background: rgba(255,255,255,.015) !important; text-align: left; font: inherit !important; color: var(--text) !important; overflow: hidden; transition: border-color .3s, background .3s, transform .35s var(--ease) !important; }
+.runs button::before { content: ""; position: absolute; inset: 0; background: radial-gradient(260px circle at 0% 50%, color-mix(in srgb, var(--c) 16%, transparent), transparent 70%); opacity: 0; transition: opacity .35s; }
+.runs button:hover:not([aria-disabled="true"]) { border-color: color-mix(in srgb, var(--c) 45%, transparent) !important; transform: translateX(3px); }
+.runs button:hover::before, .runs button.on::before { opacity: 1; }
+.runs button.on { border-color: var(--c) !important; box-shadow: 0 0 30px -10px var(--c) !important; }
+.runs button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.runs .ic { position: relative; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: #18181b; border: 1px solid var(--border-strong); flex: none; }
+.runs .ic i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 10px var(--c); }
+.runs button.on .ic i { animation: blinkk .9s infinite; }
+.runs .tx { position: relative; min-width: 0; }
+.runs .tx b { display: block; font-size: 13.5px; font-weight: 500; }
+.runs .tx span { display: block; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runs kbd { position: relative; margin-left: auto; }
+
+/* tooltip + tour */
+.tip { position: fixed; z-index: 100; max-width: 280px; padding: 9px 12px; border-radius: 11px; background: #f5f5f6; color: #0a0a0b; font: 500 12.5px/1.4 var(--sans); box-shadow: 0 16px 40px rgba(0,0,0,.6); pointer-events: none; opacity: 0; transform: translateY(4px); transition: opacity .18s, transform .18s var(--ease); }
+.tip.show { opacity: 1; transform: none; }
+.tour { position: fixed; inset: 0; z-index: 90; pointer-events: none; }
+.tour .tbox { position: fixed; width: 320px; padding: 18px; border-radius: 18px; background: #f5f5f6; color: #0a0a0b; box-shadow: 0 30px 80px rgba(0,0,0,.7); pointer-events: auto; transition: left .5s var(--ease), top .5s var(--ease); }
+.tour .tstep { font: 600 10.5px var(--mono); letter-spacing: .12em; color: #6c6c74; }
+.tour b { display: block; margin-top: 6px; font-size: 16px; font-weight: 600; }
+.tour p { margin: 6px 0 14px; font-size: 13px; color: #3f3f46; }
+.tbtns { display: flex; justify-content: flex-end; gap: 8px; }
+.tour .btn { color: #0a0a0b; border-color: rgba(0,0,0,.15); }
+.tour .btn.primary { background: #0a0a0b; color: #fff; border-color: #0a0a0b; }
+.tour-hl { position: relative; z-index: 80; box-shadow: 0 0 0 2px #fff, 0 0 0 9999px rgba(0,0,0,.62) !important; border-radius: 20px; transition: box-shadow .4s; }
+
+/* reveal */
+.reveal { opacity: 0; transform: translateY(18px); transition: opacity .8s var(--ease), transform .8s var(--ease); }
+.reveal.in { opacity: 1; transform: none; }
+
+/* responsive */
+@media (max-width: 1280px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .g-plant, .g-up, .g-audit { grid-template-columns: 1fr; } }
+@media (max-width: 960px) {
+  .side { transform: translateX(calc(-100% - 20px)); }
+  .side.open { transform: none; box-shadow: 0 30px 90px rgba(0,0,0,.8); }
+  .scrim { position: fixed; inset: 0; z-index: 25; background: rgba(0,0,0,.55); opacity: 0; pointer-events: none; transition: opacity .3s; }
+  .side.open + .scrim { opacity: 1; pointer-events: auto; }
+  .content { margin-left: 0; }
+  .menubtn { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; border: 1px solid var(--border-strong); background: none; color: #fff; padding: 0; }
+  .runstat, .crumb span, .crumb svg { display: none; }
+  main { padding: 8px 16px 40px !important; }
+  .top { padding: 0 16px; }
+}
+@media (max-width: 640px) {
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .hello { padding: 22px; } .hello h1 { font-size: 26px; }
+  .kpi > b { font-size: 22px; } .kpi { padding: 14px; }
+  .moodpill { display: none; }
+  .sh { flex-direction: column; align-items: flex-start; }
+  .pm { width: min(360px, calc(100vw - 32px)); }
+  #fsBtn { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } .reveal { opacity: 1; transform: none; } }
+</style>
 </head>
-<body>
-<header class="bar">
-  <div class="brand">
-    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x=".5" y=".5" width="21" height="21" rx="5" fill="none" stroke="#3a3a3f"/><path d="M6 15.5 L16 6.5" stroke="#ededed" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="6.5" r="2.4" fill="#f2a63b"/></svg>
-    BATON
-  </div>
-  <span class="moodpill" id="moodpill" role="status" aria-live="polite"><i></i><b id="moodword">STEADY</b></span>
-  <div class="crumbs">
-    <span class="chip">QNX 8.0</span><span class="chip">aarch64le</span>
-    <span class="chip demo" id="demo">SIMULATED DATA</span>
-  </div>
-  <nav class="runs" id="runs" aria-label="Scenarios">
-    <span class="label">Run</span>
-    <button type="button" data-run="good"><kbd>1</kbd>good</button>
-    <button type="button" data-run="bad"><kbd>2</kbd>bad</button>
-    <button type="button" data-run="slow"><kbd>3</kbd>slow</button>
-    <button type="button" data-run="crash"><kbd>4</kbd>crash</button>
-    <button type="button" data-run="rollout"><kbd>5</kbd>rollout</button>
-    <button type="button" data-run="rollout-bad"><kbd>6</kbd>rollout-bad</button>
-    <span class="sep" aria-hidden="true"></span>
-    <button type="button" data-run="coverage">coverage</button>
-    <button type="button" data-run="replay">replay</button>
-    <button type="button" data-run="soak">soak 10</button>
+<body class="loading">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="mk" viewBox="0 0 24 24"><path d="M6 18 L15.5 8.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" fill="none"/><circle cx="17.5" cy="6.5" r="2.6" fill="currentColor"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-plant" viewBox="0 0 24 24"><path d="M12 4v11"/><circle cx="12" cy="4" r="1.6"/><rect x="6" y="15" width="12" height="4" rx="1.5"/><path d="M3 21h18"/></symbol>
+  <symbol id="i-push" viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6"/><path d="M5 21h14"/></symbol>
+  <symbol id="i-pipe" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></symbol>
+  <symbol id="i-fleet" viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></symbol>
+  <symbol id="ic-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h1M11 10h1M15 10h2M7 14h10"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+</svg>
+
+<aside class="side" id="side" aria-label="Console navigation">
+  <a class="sbrand" href="#ov" title="Back to the overview"><span class="logo"><svg><use href="#mk"/></svg></span><span>BATON<small>Live console</small></span></a>
+  <div class="conn" id="conn" data-tip="Connection to the console server. Live means telemetry is streaming from the QNX target (or the simulator)."><span class="dot"></span><span id="conntext">connecting</span><span class="chip demo" id="demo">SIMULATED</span></div>
+  <nav class="snav" id="snav">
+    <span class="sgrp">Monitor</span>
+    <a href="#ov" data-tip="The headline numbers: is the machine running, and has anything gone wrong?"><svg><use href="#i-home"/></svg>Overview</a>
+    <a href="#sec-plant" data-tip="The two pendulums and their control loops, drawn live from the target."><svg><use href="#i-plant"/></svg>Machines</a>
+    <a href="#sec-fleet" data-tip="Which build owns each driver path right now, and staged rollouts across them."><svg><use href="#i-fleet"/></svg>Drivers &amp; fleet</a>
+    <span class="sgrp">Upgrades</span>
+    <a href="#sec-push" data-tip="Start an upgrade on the target. Each button is a scripted scenario."><svg><use href="#i-push"/></svg>Push a build</a>
+    <a href="#sec-upgrade" data-tip="The upgrade in flight: spawn, shadow, handoff, watch, result."><svg><use href="#i-pipe"/></svg>Current upgrade</a>
+    <a href="#sec-incident" data-tip="Why the last build was refused or rolled back, with the evidence."><svg><use href="#i-alert"/></svg>Incidents<span class="nbadge" id="incBadge" hidden></span></a>
+    <span class="sgrp">Audit</span>
+    <a href="#sec-timeline" data-tip="Every event from batond, and the output of scenarios you ran."><svg><use href="#ic-list"/></svg>Timeline</a>
+    <a href="#sec-trust" data-tip="Signatures, policy and the hash-chained audit log."><svg><use href="#i-shield"/></svg>Trust</a>
   </nav>
-  <span class="runstat" id="runstat" role="status"></span>
-  <div class="spacer"></div>
-  <button type="button" class="navlink" id="keysbtn" title="Keyboard shortcuts (?)">?</button>
-  <a class="navlink" href="/site">About Baton</a>
-  <div class="conn" id="conn"><span class="dot"></span><span id="conntext">connecting</span></div>
-</header>
+  <div class="spromo">
+    <b>New here?</b>
+    <p>Push a build with a units bug and watch Baton refuse it before it reaches the motor.</p>
+    <button type="button" class="btn primary sm" id="tryBad">Try the bad build</button>
+  </div>
+  <div class="sfoot">
+    <button type="button" id="keysbtn" data-tip="Keyboard shortcuts (?)"><svg><use href="#i-key"/></svg>Shortcuts</button>
+    <button type="button" id="tourBtn" data-tip="A 30-second walk through each part of the console"><svg><use href="#i-info"/></svg>Quick tour</button>
+    <a href="/site" data-tip="The landing page: what Baton is and how it works"><svg><use href="#i-ext"/></svg>About Baton</a>
+  </div>
+</aside>
+<div class="scrim" id="scrim"></div>
 
-<main>
-  <!-- 1 · plant -->
-  <div class="col colA">
-    <section class="panel grow" aria-label="Plant">
-      <div class="ph"><span class="sn">01</span><h2>Plant</h2><span class="tag">two cart-poles · imuN → balance N → motorN</span><button type="button" class="sm" id="reset" title="Reset both poles (R)">Reset</button></div>
-      <div class="poles">
-        <div class="pole" id="pole0">
-          <div class="pole-h"><span class="pn">POLE 0</span><span class="mp">/dev/motor0</span><span class="vslot"><span class="vchip" id="pv0">—</span></span><span class="lim">limit 20 N</span></div>
-          <div class="cvbox"><canvas id="cv0" aria-label="Pole 0 on its cart, drawn live from target telemetry"></canvas></div>
-          <div class="pst">
-            <div><div class="label">Angle</div><div class="v" id="ang0">0.00<small>°</small></div></div>
-            <div><div class="label">Force</div><div class="v" id="fval0">0.0<small>N</small></div><div class="fbar" id="fb0"><i></i></div></div>
-            <div><div class="label">Cart</div><div class="v" id="cart0">0.000<small>m</small></div></div>
+<div class="content">
+  <header class="top">
+    <button type="button" class="menubtn" id="menuBtn" aria-label="Open navigation"><svg><use href="#i-menu"/></svg></button>
+    <div class="crumb"><span>Console</span><svg><use href="#i-chev"/></svg><b id="crumbNow">Overview</b></div>
+    <span class="moodpill" id="moodpill" role="status" aria-live="polite" data-tip="What the system is doing right now. The whole console takes this colour."><i></i><b id="moodword">STEADY</b></span>
+    <span class="runstat" id="runstat" role="status"></span>
+    <div class="spacer"></div>
+    <button type="button" class="iconbtn" id="fsBtn" data-tip="Full screen (F)"><svg><use href="#i-max"/></svg></button>
+    <div class="pushmenu" id="pushmenu">
+      <button type="button" class="btn primary" id="pushBtn" aria-haspopup="true" aria-expanded="false"><svg><use href="#i-push"/></svg>Push a build<svg class="chev"><use href="#i-chev"/></svg></button>
+      <div class="pm" id="pm" role="menu" hidden></div>
+    </div>
+  </header>
+
+  <main>
+    <!-- overview -->
+    <section class="sec" id="ov">
+      <div class="hello reveal">
+        <div>
+          <h1>Live upgrade console</h1>
+          <p>Watch a QNX 8.0 machine keep running while its drivers are replaced. Push a build, and Baton decides: commit, refuse or roll back.</p>
+          <div class="steps"><a href="#sec-plant"><i>1</i>Watch the machines</a><a href="#sec-push"><i>2</i>Push a build</a><a href="#sec-incident"><i>3</i>Read the verdict</a></div>
+        </div>
+      </div>
+      <div class="kpis reveal">
+        <div class="kpi" data-tip="Control-loop cycles across both pendulums since the demo started. The same two processes run the whole time."><span class="k"><svg><use href="#i-plant"/></svg>Control cycles</span><b id="cycles">0</b><span class="s">both loops, never restarted</span></div>
+        <div class="kpi" data-tip="Failed reads or writes the control loops saw on their drivers. A good upgrade keeps this at zero."><span class="k"><svg><use href="#i-alert"/></svg>I/O errors</span><b id="errors" class="ok">0</b><span class="s">seen by the applications</span></div>
+        <div class="kpi" data-tip="Upgrades that passed every gate and are now serving."><span class="k"><svg><use href="#i-shield"/></svg>Committed</span><b id="ups">0</b><span class="s">upgrades since start</span></div>
+        <div class="kpi" data-tip="How long clients were held during the most recent handoff. This is the whole pause an application sees."><span class="k"><svg><use href="#i-pipe"/></svg>Last handoff</span><b id="kHold">—</b><span class="s">clients held</span></div>
+        <div class="kpi" data-tip="Share of control cycles that met their deadline. The emulated VM has late cycles even with no upgrade; see Machines for the split by cause."><span class="k"><svg><use href="#ic-list"/></svg>On time</span><b id="ontime">—</b><span class="s"><span id="late">0</span> late cycles</span></div>
+      </div>
+    </section>
+
+    <!-- machines -->
+    <section class="sec" id="sec-plant">
+      <div class="sh reveal"><div><h2>Machines</h2><p>Two cart-pole pendulums, each balanced by its own control loop: <span class="mono">/dev/imuN → balance N → /dev/motorN</span>. Drag nothing here; use Nudge to push a pole and watch the loop recover.</p></div><button type="button" class="btn sm" id="reset" data-tip="Put both poles upright again (R)">Reset poles</button></div>
+      <div class="g-plant">
+        <section class="panel reveal" aria-label="Plant">
+          <div class="ph"><h2>Plant</h2><span class="tag">live from the target</span></div>
+          <div class="poles">
+            <div class="pole" id="pole0">
+              <div class="pole-h"><span class="pn">POLE 0</span><span class="mp">/dev/motor0</span><span class="vslot"><span class="vchip" id="pv0" data-tip="Driver build serving this motor">—</span></span><span class="lim">limit 20 N</span></div>
+              <div class="cvbox"><canvas id="cv0" aria-label="Pole 0 on its cart, drawn live from target telemetry"></canvas></div>
+              <div class="pst">
+                <div><div class="label">Angle</div><div class="v" id="ang0">0.00<small>°</small></div></div>
+                <div><div class="label">Force</div><div class="v" id="fval0">0.0<small>N</small></div><div class="fbar" id="fb0"><i></i></div></div>
+                <div><div class="label">Cart</div><div class="v" id="cart0">0.000<small>m</small></div></div>
+              </div>
+              <div class="pft"><span>late <b id="late0">0</b></span><span>motor err <b id="merr0">0</b></span><button type="button" class="sm" id="nudge0" data-tip="Give pole 0 a push (N)">Nudge</button></div>
+            </div>
+            <div class="pole" id="pole1">
+              <div class="pole-h"><span class="pn">POLE 1</span><span class="mp">/dev/motor1</span><span class="vslot"><span class="vchip" id="pv1" data-tip="Driver build serving this motor">—</span></span><span class="lim">limit 12 N</span></div>
+              <div class="cvbox"><canvas id="cv1" aria-label="Pole 1 on its cart, drawn live from target telemetry"></canvas></div>
+              <div class="pst">
+                <div><div class="label">Angle</div><div class="v" id="ang1">0.00<small>°</small></div></div>
+                <div><div class="label">Force</div><div class="v" id="fval1">0.0<small>N</small></div><div class="fbar" id="fb1"><i></i></div></div>
+                <div><div class="label">Cart</div><div class="v" id="cart1">0.000<small>m</small></div></div>
+              </div>
+              <div class="pft"><span>late <b id="late1">0</b></span><span>motor err <b id="merr1">0</b></span><button type="button" class="sm" id="nudge1" data-tip="Give pole 1 a push">Nudge</button></div>
+            </div>
           </div>
-          <div class="pft"><span>late <b id="late0">0</b></span><span>motor err <b id="merr0">0</b></span><button type="button" class="sm" id="nudge0" title="Push pole 0 (N)">Nudge</button></div>
-        </div>
-        <div class="pole" id="pole1">
-          <div class="pole-h"><span class="pn">POLE 1</span><span class="mp">/dev/motor1</span><span class="vslot"><span class="vchip" id="pv1">—</span></span><span class="lim">limit 12 N</span></div>
-          <div class="cvbox"><canvas id="cv1" aria-label="Pole 1 on its cart, drawn live from target telemetry"></canvas></div>
-          <div class="pst">
-            <div><div class="label">Angle</div><div class="v" id="ang1">0.00<small>°</small></div></div>
-            <div><div class="label">Force</div><div class="v" id="fval1">0.0<small>N</small></div><div class="fbar" id="fb1"><i></i></div></div>
-            <div><div class="label">Cart</div><div class="v" id="cart1">0.000<small>m</small></div></div>
+        </section>
+        <section class="panel reveal" aria-label="Late cycles">
+          <div class="ph"><h2 data-tip="A cycle is late when the loop misses its deadline. This splits them by what was happening, so upgrade cost is visible on its own.">Late cycles, by cause</h2><span class="tag">last 2 minutes</span></div>
+          <div class="attr">
+            <div class="cell h"><div class="label">During a handoff</div><div class="val" id="a-handoff">0</div><div class="sub" id="a-handoff-sub">clients held while a build hands over</div></div>
+            <div class="cell u"><div class="label">Rest of an upgrade</div><div class="val" id="a-upgrade">0</div><div class="sub" id="a-upgrade-sub">shadow and watch</div></div>
+            <div class="cell b"><div class="label">No upgrade running</div><div class="val" id="a-base">0</div><div class="sub" id="a-base-sub">the target's own baseline</div></div>
           </div>
-          <div class="pft"><span>late <b id="late1">0</b></span><span>motor err <b id="merr1">0</b></span><button type="button" class="sm" id="nudge1" title="Push pole 1">Nudge</button></div>
-        </div>
+          <div class="chart"><canvas id="lc" aria-label="Late cycles per second, upgrade windows shaded"></canvas></div>
+        </section>
       </div>
     </section>
 
-    <section class="panel" aria-label="Control loops">
-      <div class="ph"><h2>Control loops</h2><span class="tag">one loop per pendulum · never restarted</span></div>
-      <div class="loopline"><span class="n" id="cycles">0</span><span class="u">cycles, both loops</span></div>
-      <div class="stats">
-        <div><span class="label">Late</span><b id="late">0</b></div>
-        <div><span class="label">I/O errors</span><b id="errors" class="ok">0</b></div>
-        <div><span class="label">Committed</span><b id="ups">0</b></div>
-        <div><span class="label">On time</span><b id="ontime">—</b></div>
+    <!-- push + current upgrade -->
+    <section class="sec" id="sec-push">
+      <div class="sh reveal"><div><h2>Upgrades</h2><p>Pick a build to push onto the running target. Baton runs it through four gates; follow it on the right. Keys <kbd>1</kbd>–<kbd>6</kbd> work too.</p></div></div>
+      <div class="g-up">
+        <section class="panel reveal" aria-label="Push a build">
+          <div class="ph"><h2>Push a build</h2><span class="tag">each one is a real scenario on the target</span></div>
+          <nav class="runs" id="runs" aria-label="Scenarios">
+            <button type="button" data-run="good" style="--c:var(--ok)"><span class="ic"><i></i></span><span class="tx"><b>Good build</b><span>A real upgrade. Expect: committed.</span></span><kbd>1</kbd></button>
+            <button type="button" data-run="bad" style="--c:var(--bad)"><span class="ic"><i></i></span><span class="tx"><b>Units bug</b><span>Wrong register write. Expect: refused in shadow.</span></span><kbd>2</kbd></button>
+            <button type="button" data-run="slow" style="--c:#f5a524"><span class="ic"><i></i></span><span class="tx"><b>Slow build</b><span>Misses its time budget. Expect: rolled back.</span></span><kbd>3</kbd></button>
+            <button type="button" data-run="crash" style="--c:#a78bfa"><span class="ic"><i></i></span><span class="tx"><b>Crashing build</b><span>Shadow skipped, then it dies. Expect: resumed.</span></span><kbd>4</kbd></button>
+            <button type="button" data-run="rollout" style="--c:var(--ok)"><span class="ic"><i></i></span><span class="tx"><b>Fleet rollout</b><span>Canary, then the rest. Expect: both committed.</span></span><kbd>5</kbd></button>
+            <button type="button" data-run="rollout-bad" style="--c:var(--bad)"><span class="ic"><i></i></span><span class="tx"><b>Bad fleet rollout</b><span>Breaks the 12 N motor. Expect: stopped, canary reverted.</span></span><kbd>6</kbd></button>
+            <span class="sep">More checks</span>
+            <button type="button" data-run="coverage" style="--c:#4cc9ff"><span class="ic"><i></i></span><span class="tx"><b>Coverage check</b><span>Traffic never reached the change. Expect: refused.</span></span></button>
+            <button type="button" data-run="replay" style="--c:#4cc9ff"><span class="ic"><i></i></span><span class="tx"><b>Replay an incident</b><span>Reproduce the last divergence offline.</span></span></button>
+            <button type="button" data-run="soak" style="--c:#e8e8ea"><span class="ic"><i></i></span><span class="tx"><b>Soak 10</b><span>Ten upgrades in a row while it balances.</span></span></button>
+          </nav>
+        </section>
+        <section class="panel reveal" id="sec-upgrade" aria-label="Current upgrade">
+          <div class="ph"><h2 data-tip="Every push passes these gates in order. A gate that fails stops the push and the old build keeps serving.">Current upgrade</h2><span class="tag" id="pushid">idle</span></div>
+          <div class="scroll">
+            <div class="pipe" id="pipe">
+              <div class="node" data-s="spawn" data-tip="The new build starts next to the old one"><span class="pin"></span><span class="nm">SPAWN</span></div>
+              <div class="node" data-s="shadow" data-tip="It replays the old build's live traffic; any different register write refuses it"><span class="pin"></span><span class="nm">SHADOW</span></div>
+              <div class="node" data-s="cutover" data-tip="State, the path and open connections move across in one message handler"><span class="pin"></span><span class="nm">HANDOFF</span></div>
+              <div class="node" data-s="watch" data-tip="Each op is timed against a budget; the old build waits on standby"><span class="pin"></span><span class="nm">WATCH</span></div>
+              <div class="node" data-s="result" data-tip="Committed, refused, rolled back or resumed"><span class="pin"></span><span class="nm" id="result">RESULT</span></div>
+            </div>
+            <div class="verdict"><span class="stamp" id="stamp">IDLE</span><span class="vtext" id="verdict">No upgrade yet. Push a build to start one.</span></div>
+            <div class="hold" id="hold" data-tip="The pause applications see during the handoff, split into its parts">
+              <div class="top"><span class="label">Clients held, last handoff</span><b id="holdus">0</b></div>
+              <div class="segs" id="holdbar"></div>
+              <div class="legend" id="holdleg"></div>
+            </div>
+            <div class="cov" id="cov">
+              <div class="top"><span class="label" data-tip="Which driver operations the shadow actually exercised. A push is refused if live traffic never reached what the build changed.">Shadow coverage</span><b id="cov-n">—</b><span class="tag" id="cov-push"></span></div>
+              <div class="ops" id="cov-ops"></div>
+              <div id="cov-rng"></div>
+              <div class="why" id="cov-why"></div>
+            </div>
+          </div>
+        </section>
       </div>
     </section>
 
-    <section class="panel" aria-label="Late cycles">
-      <div class="ph"><h2>Late cycles, by cause</h2><span class="tag">both loops · last 2 minutes</span></div>
-      <div class="attr">
-        <div class="cell h"><div class="label">During a handoff</div><div class="val" id="a-handoff">0</div><div class="sub" id="a-handoff-sub">clients held while a build hands over</div></div>
-        <div class="cell u"><div class="label">Rest of an upgrade</div><div class="val" id="a-upgrade">0</div><div class="sub" id="a-upgrade-sub">shadow and watch</div></div>
-        <div class="cell b"><div class="label">No upgrade running</div><div class="val" id="a-base">0</div><div class="sub" id="a-base-sub">the target's own baseline</div></div>
-      </div>
-      <div class="chart"><canvas id="lc" aria-label="Late cycles per second, upgrade windows shaded"></canvas></div>
-    </section>
-  </div>
-
-  <!-- 2 · drivers, 3 · the upgrade -->
-  <div class="col colB">
-    <section class="panel" aria-label="Drivers">
-      <div class="ph"><span class="sn">02</span><h2>Drivers</h2><span class="tag">fleet · from batond</span></div>
-      <div class="fleet" id="fleet"></div>
-      <div class="others" id="others"></div>
-      <div class="rollout" id="rollout">
-        <div class="top"><span class="label">Staged rollout</span><b id="ro-ver">—</b><span class="tag" id="ro-tag">canary first, then the rest</span></div>
-        <div class="pipe r3" id="rpipe">
-          <div class="node" data-s="canary"><span class="pin"></span><span class="nm">CANARY</span><span class="sub" id="ro-canary">—</span></div>
-          <div class="node" data-s="rest"><span class="pin"></span><span class="nm">REST</span><span class="sub" id="ro-rest">—</span></div>
-          <div class="node" data-s="verdict"><span class="pin"></span><span class="nm">VERDICT</span><span class="sub" id="ro-vsub">—</span></div>
+    <!-- fleet -->
+    <section class="sec" id="sec-fleet">
+      <div class="sh reveal"><div><h2>Drivers &amp; fleet</h2><p>Who owns each driver path right now. During a handoff you'll see the incoming build next to the owner; old builds stay as relays for clients that opened them.</p></div><button type="button" class="btn sm" data-go="rollout" data-tip="Run a staged rollout to both motors (5)">Run a rollout</button></div>
+      <section class="panel reveal" aria-label="Drivers">
+        <div class="ph"><h2>Drivers</h2><span class="tag">from batond</span></div>
+        <div class="fleet" id="fleet"></div>
+        <div class="others" id="others"></div>
+        <div class="rollout" id="rollout">
+          <div class="top"><span class="label">Staged rollout</span><b id="ro-ver">—</b><span class="tag" id="ro-tag">canary first, then the rest</span></div>
+          <div class="pipe r3" id="rpipe">
+            <div class="node" data-s="canary"><span class="pin"></span><span class="nm">CANARY</span><span class="sub" id="ro-canary">—</span></div>
+            <div class="node" data-s="rest"><span class="pin"></span><span class="nm">REST</span><span class="sub" id="ro-rest">—</span></div>
+            <div class="node" data-s="verdict"><span class="pin"></span><span class="nm">VERDICT</span><span class="sub" id="ro-vsub">—</span></div>
+          </div>
+          <div class="verdict"><span class="stamp" id="ro-stamp">IDLE</span><span class="vtext" id="ro-text">No rollout yet.</span></div>
         </div>
-        <div class="verdict"><span class="stamp" id="ro-stamp">IDLE</span><span class="vtext" id="ro-text">No rollout yet.</span></div>
-      </div>
+      </section>
     </section>
 
-    <section class="panel grow" aria-label="Current upgrade">
-      <div class="ph"><span class="sn">03</span><h2>Current upgrade</h2><span class="tag" id="pushid">idle</span></div>
-      <div class="scroll">
-        <div class="pipe" id="pipe">
-          <div class="node" data-s="spawn"><span class="pin"></span><span class="nm">SPAWN</span></div>
-          <div class="node" data-s="shadow"><span class="pin"></span><span class="nm">SHADOW</span></div>
-          <div class="node" data-s="cutover"><span class="pin"></span><span class="nm">HANDOFF</span></div>
-          <div class="node" data-s="watch"><span class="pin"></span><span class="nm">WATCH</span></div>
-          <div class="node" data-s="result"><span class="pin"></span><span class="nm" id="result">RESULT</span></div>
+    <!-- incidents -->
+    <section class="sec" id="sec-incident">
+      <div class="sh reveal"><div><h2>Incidents</h2><p>When Baton refuses or rolls back a build it saves the evidence: the exact op, both values, and a command to replay it offline.</p></div><button type="button" class="btn sm" data-go="bad" data-tip="Push the units-bug build to create an incident (2)">Create one</button></div>
+      <section class="panel reveal" id="incident" aria-label="Incident report">
+        <div class="ph"><h2>Verdict · incident report</h2><span class="tag" id="i-id"></span></div>
+        <div class="ivoid" id="i-void"><b>No incidents yet.</b> Everything pushed so far was accepted. Push the units-bug build to see what a refusal looks like.</div>
+        <div id="i-body" hidden>
+          <div class="ihead"><span class="stamp bad" id="i-stamp"></span><span class="imeta" id="i-meta"></span></div>
+          <div class="headline" id="i-head"></div>
+          <div class="r5">
+            <div class="ro"><div class="label">On which op</div><div class="v" id="i-op">—</div><div class="sub" id="i-op-sub"></div></div>
+            <div class="ro"><div class="label" id="i-ang-l">Pole angle then</div><div class="v" id="i-ang">—</div><div class="sub" id="i-ang-sub"></div></div>
+            <div class="ro"><div class="label">Decision</div><div class="v bad" id="i-dec"></div><div class="sub" id="i-dec-sub"></div></div>
+            <div class="ro"><div class="label">Ops replayed</div><div class="v" id="i-ops">—</div><div class="sub" id="i-ops-sub"></div></div>
+            <div class="ro span2"><div class="label">Replay command</div><div class="v cmd" id="i-cmd">—</div><div class="sub" id="i-cmd-sub"></div></div>
+          </div>
+          <div class="ibody">
+            <div class="isum"><div class="label" id="i-by">Summary</div><p id="i-sum"></p></div>
+            <div class="ilist" id="i-list-box"><span class="label">Earlier</span><span class="ilist" id="i-list"></span></div>
+          </div>
+          <div class="label">This push, oldest first</div>
+          <div class="log ilog" id="i-log"></div>
         </div>
-        <div class="verdict"><span class="stamp" id="stamp">IDLE</span><span class="vtext" id="verdict">No upgrade yet. Run a scenario on the target.</span></div>
-        <div class="hold" id="hold">
-          <div class="top"><span class="label">Clients held, last handoff</span><b id="holdus">0</b></div>
-          <div class="segs" id="holdbar"></div>
-          <div class="legend" id="holdleg"></div>
-        </div>
-        <div class="cov" id="cov">
-          <div class="top"><span class="label">Shadow coverage</span><b id="cov-n">—</b><span class="tag" id="cov-push"></span></div>
-          <div class="ops" id="cov-ops"></div>
-          <div id="cov-rng"></div>
-          <div class="why" id="cov-why"></div>
-        </div>
-      </div>
+      </section>
+      <section class="panel reveal" id="chaos" style="display:none" aria-label="Chaos matrix">
+        <div class="ph"><h2>Chaos matrix</h2><span class="tag">one injected fault per upgrade, at every protocol step</span></div>
+        <div class="msum"><b id="mcount">0 / 0</b><span id="msum">cells pass</span></div>
+        <div class="matrix" id="matrix"></div>
+      </section>
     </section>
 
-  </div>
-
-  <!-- 4 · the verdict -->
-  <div class="col colC">
-    <section class="panel" id="incident" aria-label="Incident report">
-      <div class="ph"><span class="sn">04</span><h2>Verdict · incident report</h2><span class="tag" id="i-id"></span></div>
-      <div class="ivoid" id="i-void">No incidents. When Baton refuses or rolls back a build, the evidence shows up here.</div>
-      <div id="i-body" hidden>
-        <div class="ihead"><span class="stamp bad" id="i-stamp"></span><span class="imeta" id="i-meta"></span></div>
-        <div class="headline" id="i-head"></div>
-        <div class="r5">
-          <div class="ro"><div class="label">On which op</div><div class="v" id="i-op">—</div><div class="sub" id="i-op-sub"></div></div>
-          <div class="ro"><div class="label" id="i-ang-l">Pole angle then</div><div class="v" id="i-ang">—</div><div class="sub" id="i-ang-sub"></div></div>
-          <div class="ro"><div class="label">Decision</div><div class="v bad" id="i-dec"></div><div class="sub" id="i-dec-sub"></div></div>
-          <div class="ro"><div class="label">Ops replayed</div><div class="v" id="i-ops">—</div><div class="sub" id="i-ops-sub"></div></div>
-          <div class="ro span2"><div class="label">Replay command</div><div class="v cmd" id="i-cmd">—</div><div class="sub" id="i-cmd-sub"></div></div>
-        </div>
-        <div class="ibody">
-          <div class="isum"><div class="label" id="i-by">Summary</div><p id="i-sum"></p></div>
-          <div class="ilist" id="i-list-box"><span class="label">Earlier</span><span class="ilist" id="i-list"></span></div>
-        </div>
-        <div class="label">This push, oldest first</div>
-        <div class="log ilog" id="i-log"></div>
+    <!-- audit -->
+    <section class="sec" id="sec-timeline">
+      <div class="sh reveal"><div><h2>Audit</h2><p>Everything batond decided, in order, and the trust checks that run before a build ever starts.</p></div></div>
+      <div class="g-audit">
+        <section class="panel reveal" aria-label="Timeline">
+          <div class="ph">
+            <h2 id="tl-h" data-tip="batond: the orchestrator's own events. scenario: the output of the scenario you ran from this console.">Timeline</h2>
+            <div class="tabs" role="tablist">
+              <button type="button" role="tab" aria-selected="true" id="tab-log">batond</button>
+              <button type="button" role="tab" aria-selected="false" id="tab-run">scenario</button>
+            </div>
+          </div>
+          <div class="log fill" id="log"><div class="empty">No events yet. Push a build and they'll stream in here.</div></div>
+          <div class="log fill runlog" id="runlog" hidden><div class="empty">No scenario run from here yet.</div></div>
+        </section>
+        <section class="panel reveal" id="sec-trust" aria-label="Trust">
+          <div class="ph"><h2>Trust</h2><span class="tag">checked before a build starts</span></div>
+          <div class="trust">
+            <div class="tc" data-tip="Builds are signed with Ed25519; batond refuses unsigned or modified ones."><div class="label">Last build</div><div class="big" id="t-build">—</div><div class="sub" id="t-build-sub">No push yet.</div></div>
+            <div class="tc" data-tip="Per-path rules: minimum shadow, watch window, time budget and who may push."><div class="label">Policy</div><div class="big" id="t-pol">—</div><div class="sub" id="t-pol-sub">/etc/baton/policy.conf</div></div>
+            <div class="tc" data-tip="Each event carries the SHA-256 of the one before; baton audit verify checks the chain."><div class="label">Audit chain</div><div class="big" id="t-audit">—</div><div class="sub" id="t-audit-sub">Every event carries the SHA-256 of the one before.</div></div>
+          </div>
+          <div class="refusals" id="refusals"></div>
+        </section>
       </div>
     </section>
+    <p class="foot">Baton · live driver upgrades for QNX 8.0 · numbers measure Baton itself · <a href="/site">About</a> · <a href="https://github.com/codeswithroh/baton" target="_blank" rel="noopener">GitHub ↗</a></p>
+  </main>
+</div>
 
-    <section class="panel" id="chaos" style="display:none" aria-label="Chaos matrix">
-      <div class="ph"><h2>Chaos matrix</h2><span class="tag">one injected fault per upgrade, at every protocol step</span></div>
-      <div class="msum"><b id="mcount">0 / 0</b><span id="msum">cells pass</span></div>
-      <div class="matrix" id="matrix"></div>
-    </section>
-
-    <section class="panel grow" aria-label="Timeline">
-      <div class="ph">
-        <h2 id="tl-h">Timeline</h2>
-        <div class="tabs" role="tablist">
-          <button type="button" role="tab" aria-selected="true" id="tab-log">batond</button>
-          <button type="button" role="tab" aria-selected="false" id="tab-run">scenario</button>
-        </div>
-      </div>
-      <div class="log fill" id="log"><div class="empty">No events yet.</div></div>
-      <div class="log fill runlog" id="runlog" hidden><div class="empty">No scenario run from here yet.</div></div>
-    </section>
-
-    <section class="panel" aria-label="Trust">
-      <div class="ph"><h2>Trust</h2><span class="tag">checked before a build ever starts</span></div>
-      <div class="trust">
-        <div class="tc"><div class="label">Last build</div><div class="big" id="t-build">—</div><div class="sub" id="t-build-sub">No push yet.</div></div>
-        <div class="tc"><div class="label">Policy</div><div class="big" id="t-pol">—</div><div class="sub" id="t-pol-sub">/etc/baton/policy.conf</div></div>
-        <div class="tc"><div class="label">Audit chain</div><div class="big" id="t-audit">—</div><div class="sub" id="t-audit-sub">Every event carries the SHA-256 of the one before.</div></div>
-      </div>
-      <div class="refusals" id="refusals"></div>
-    </section>
-  </div>
-</main>
+<div class="tip" id="tip" role="tooltip" hidden></div>
+<div class="tour" id="tour" hidden><div class="tbox"><span class="tstep" id="tStep"></span><b id="tTitle"></b><p id="tText"></p><div class="tbtns"><button type="button" class="btn sm" id="tSkip">Skip</button><button type="button" class="btn sm primary" id="tNext">Next</button></div></div></div>
 
 <div class="keyhelp" id="keyhelp" hidden>
   <div class="box" role="dialog" aria-label="Keyboard shortcuts">
@@ -1602,6 +1830,149 @@ const onHandoffBase = onHandoff;
 onHandoff = function (d) { onHandoffBase(d); wave(MOOD_HEX.run); };
 document.addEventListener("animationend", (e) => { if (e.animationName === "wave") e.target.classList.remove("wave"); });
 setMood("idle");
+
+/* ---------------------------------------------------- console shell: sidebar, menu, tooltips, tour */
+(() => {
+  const q = (s, r = document) => r.querySelector(s), qa = (s, r = document) => [...r.querySelectorAll(s)];
+  MOOD_HEX.idle = "#e8e8ea";
+  const RM = reduceMotion.matches;
+
+  /* first data: drop the skeletons once telemetry arrives (or after a moment) */
+  const unload = () => document.body.classList.remove("loading");
+  new MutationObserver(() => { if ($("conn").classList.contains("live")) unload(); }).observe($("conn"), { attributes: true });
+  setTimeout(unload, 2500);
+
+  /* KPI: mirror the last handoff hold */
+  const mirror = () => { const t = $("holdus").textContent.trim(); $("kHold").textContent = t && t !== "0" ? t : "—"; };
+  new MutationObserver(mirror).observe($("holdus"), { childList: true, characterData: true, subtree: true });
+  mirror();
+
+  /* reveal on scroll */
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: 0.08 });
+  qa(".reveal").forEach((el, i) => { el.style.transitionDelay = Math.min(i % 4, 3) * 60 + "ms"; io.observe(el); });
+
+  /* sidebar: scroll spy, breadcrumb, mobile drawer */
+  const side = $("side"), links = qa("#snav a"), top = q(".top");
+  const targets = links.map((a) => [a, q(a.getAttribute("href"))]).filter(([, el]) => el);
+  function spy() {
+    let cur = targets[0];
+    for (const t of targets) if (t[1].getBoundingClientRect().top < 160) cur = t;
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) cur = targets[targets.length - 1];
+    links.forEach((a) => a.classList.toggle("on", a === cur[0]));
+    $("crumbNow").textContent = cur[0].textContent.trim();
+    top.classList.toggle("solid", scrollY > 8);
+    if (cur[1].id === "sec-incident") $("incBadge").hidden = true;
+  }
+  addEventListener("scroll", spy, { passive: true }); spy();
+  function go(sel) {
+    const el = q(sel); if (!el) return;
+    el.scrollIntoView({ behavior: RM ? "auto" : "smooth", block: "start" });
+    history.replaceState(null, "", sel);
+    const panel = el.classList.contains("panel") ? el : null;
+    if (panel && !RM) panel.animate([{ boxShadow: "0 0 0 1px rgba(255,255,255,.5)" }, { boxShadow: "0 0 0 1px rgba(255,255,255,0)" }], { duration: 1400, delay: 400 });
+  }
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest('a[href^="#"]'); if (!a) return;
+    e.preventDefault(); go(a.getAttribute("href")); side.classList.remove("open");
+  });
+  $("menuBtn").onclick = () => side.classList.toggle("open");
+  $("scrim").onclick = () => side.classList.remove("open");
+
+  /* run a scenario from anywhere, then bring the upgrade into view */
+  const runBtn = (name) => q(`#runs button[data-run="${name}"]`);
+  const baseRun = runScenario;
+  runScenario = function (name) {
+    baseRun(name);
+    if (!runInfo.enabled) return;
+    const r = $("sec-upgrade").getBoundingClientRect();
+    if (r.top > innerHeight * .6 || r.bottom < 120) setTimeout(() => go("#sec-upgrade"), 120);
+  };
+  qa("[data-go]").forEach((b) => (b.onclick = () => runBtn(b.dataset.go)?.click()));
+  $("tryBad").onclick = () => runBtn("bad").click();
+  $("fsBtn").onclick = () => fullscreen();
+
+  /* push menu in the top bar, built from the scenario list so the two never disagree */
+  const pm = $("pm"), pmw = $("pushmenu"), pb = $("pushBtn");
+  function openMenu(open) {
+    pm.hidden = !open; pmw.classList.toggle("open", open); pb.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    pm.innerHTML = '<div class="pmh">Push onto the running target</div>';
+    qa("#runs button").forEach((b) => {
+      const it = document.createElement("button");
+      it.type = "button"; it.setAttribute("role", "menuitem"); it.style.cssText = b.getAttribute("style") || "";
+      it.setAttribute("aria-disabled", b.getAttribute("aria-disabled") || "false");
+      it.innerHTML = `<span class="ic"><i></i></span><span><b>${b.querySelector("b").textContent}</b><span class="d">${b.querySelector(".tx span").textContent}</span></span>${b.querySelector("kbd") ? b.querySelector("kbd").outerHTML : ""}`;
+      it.title = b.title;
+      it.onclick = () => { openMenu(false); b.click(); };
+      pm.append(it);
+    });
+    pm.querySelector("button")?.focus();
+  }
+  pb.onclick = (e) => { e.stopPropagation(); openMenu(pm.hidden); };
+  document.addEventListener("click", (e) => { if (!pm.hidden && !e.target.closest("#pushmenu")) openMenu(false); });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { openMenu(false); side.classList.remove("open"); endTour(); } });
+
+  /* incidents: badge in the sidebar when a new one lands off-screen */
+  let lastInc = "", incReady = false;
+  setTimeout(() => { lastInc = $("i-id").textContent.trim(); incReady = true; }, 2500);
+  new MutationObserver(() => {
+    const id = $("i-id").textContent.trim();
+    if (!incReady || !id || id === lastInc) return; lastInc = id;
+    const r = $("incident").getBoundingClientRect();
+    if (r.top > innerHeight || r.bottom < 0) { $("incBadge").hidden = false; $("incBadge").textContent = "new"; }
+  }).observe($("i-id"), { childList: true, characterData: true, subtree: true });
+
+  /* tooltips for anything with data-tip */
+  const tip = $("tip"); let tipEl = null, tipT = 0;
+  function showTip(el) {
+    tip.textContent = el.dataset.tip; tip.hidden = false;
+    const r = el.getBoundingClientRect(), w = Math.min(280, tip.offsetWidth);
+    let x = Math.max(10, Math.min(innerWidth - w - 10, r.left + r.width / 2 - w / 2)), y = r.bottom + 10;
+    if (y + tip.offsetHeight > innerHeight - 10) y = r.top - tip.offsetHeight - 10;
+    if (el.closest(".side")) { x = r.right + 12; y = r.top + r.height / 2 - tip.offsetHeight / 2; }
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+    requestAnimationFrame(() => tip.classList.add("show"));
+  }
+  document.addEventListener("pointerover", (e) => {
+    const el = e.target.closest("[data-tip]");
+    if (el === tipEl) return;
+    tipEl = el; clearTimeout(tipT); tip.classList.remove("show");
+    if (el) tipT = setTimeout(() => showTip(el), 380); else tip.hidden = true;
+  });
+  addEventListener("scroll", () => { tip.classList.remove("show"); tipEl = null; }, { passive: true });
+
+  /* a short guided tour */
+  const STEPS = [
+    ["#ov .kpis", "The headline numbers", "Control cycles keep climbing because the two balance loops never restart. I/O errors should stay at zero through every upgrade."],
+    ["#sec-plant .g-plant", "The machines", "Two pendulums on QNX 8.0, drawn live. If a driver stalls, a pole falls. Nudge one to see its loop recover."],
+    ["#sec-push .runs", "Push a build", "Each button runs a real scenario on the target: a good upgrade, a units bug, a slow build, a crash, and fleet rollouts."],
+    ["#sec-upgrade", "Follow the upgrade", "Spawn, shadow, handoff, watch, result. The clients-held bar is the whole pause the application sees."],
+    ["#incident", "Read the verdict", "Refusals and rollbacks land here with the exact op, both values and a replay command."],
+    ["#sec-trust", "Trust and audit", "Signed builds, a per-path policy and a hash-chained audit log, checked before anything starts."],
+  ];
+  const tour = $("tour"), tbox = q(".tbox", tour); let ti = -1, hl = null;
+  function endTour() { if (ti < 0) return; ti = -1; tour.hidden = true; hl?.classList.remove("tour-hl"); hl = null; localStorage.setItem("baton.toured", "1"); }
+  function step(i) {
+    hl?.classList.remove("tour-hl");
+    if (i >= STEPS.length) return endTour();
+    ti = i; const [sel, t, x] = STEPS[i]; hl = q(sel);
+    hl.classList.add("tour-hl");
+    hl.scrollIntoView({ behavior: RM ? "auto" : "smooth", block: "center" });
+    $("tStep").textContent = `STEP ${i + 1} OF ${STEPS.length}`; $("tTitle").textContent = t; $("tText").textContent = x;
+    $("tNext").textContent = i === STEPS.length - 1 ? "Done" : "Next";
+    tour.hidden = false;
+    setTimeout(() => {
+      const r = hl.getBoundingClientRect();
+      let left = r.right + 16, topY = Math.max(84, Math.min(innerHeight - 220, r.top));
+      if (left + 330 > innerWidth) { left = Math.max(16, Math.min(innerWidth - 336, r.left)); topY = Math.min(innerHeight - 200, r.bottom + 14); if (topY + 190 > innerHeight) topY = Math.max(84, r.top - 200); }
+      tbox.style.left = left + "px"; tbox.style.top = topY + "px";
+    }, RM ? 0 : 450);
+  }
+  $("tourBtn").onclick = () => step(0);
+  $("tNext").onclick = () => step(ti + 1);
+  $("tSkip").onclick = endTour;
+  if (!localStorage.getItem("baton.toured") && innerWidth > 960) setTimeout(() => { if (ti < 0 && scrollY < 40) step(0); }, 1800);
+})();
 </script>
 </body>
 </html>
