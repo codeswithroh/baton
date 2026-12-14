@@ -1259,5 +1259,15 @@ if (HOVER && !REDUCE) {
 }
 setMood("idle");
 </script>
+<script>
+/* Hosted copy (no QNX VM behind it): send console links to the repo instead. */
+if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+  document.querySelectorAll('a[href="/"]').forEach(function (a) {
+    a.href = "https://github.com/codeswithroh/baton#readme";
+    a.target = "_blank"; a.rel = "noopener";
+    a.innerHTML = (a.closest("nav") ? "GitHub" : "Get the code") + ' <span class="arr">→</span>';
+  });
+}
+</script>
 </body>
 </html>

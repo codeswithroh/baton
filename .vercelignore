@@ -1,0 +1,4 @@
+vm/
+build/
+docker/
+*.o
