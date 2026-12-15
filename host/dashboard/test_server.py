@@ -35,14 +35,17 @@ class Sink:
 
 server.clients.append(Sink())
 server.broadcast(json.dumps({"src": "plant", "pole": 1, "th": 0.05}))
+t_first = time.monotonic()
 time.sleep(0.06)
 server.broadcast(json.dumps({"src": "plant", "pole": 1, "th": 0.10}))
-server.broadcast(json.dumps({"type": "incident", "id": 7, "path": "/dev/motor1", "age_ms": 60}))
+# age of the first sample as actually slept (a busy CI runner oversleeps)
+back = round((time.monotonic() - t_first) * 1000)
+server.broadcast(json.dumps({"type": "incident", "id": 7, "path": "/dev/motor1", "age_ms": back}))
 server.broadcast(json.dumps({"type": "incident", "id": 8, "path": "/dev/motor1", "age_ms": 0}))
 server.broadcast(json.dumps({"type": "incident", "id": 9, "path": "/dev/motor0", "age_ms": 0}))
 server.broadcast(json.dumps({"type": "incident", "id": 10, "path": "/dev/motor1", "age_ms": 5000}))
 inc = {g["id"]: g for g in got if g.get("type") == "incident"}
-check(abs(inc[7]["ang_deg"] - 2.865) < 0.01 and "60 ms before save" in inc[7]["ang_note"],
+check(abs(inc[7]["ang_deg"] - 2.865) < 0.01 and ("%d ms before save" % back) in inc[7]["ang_note"],
       "60 ms back finds the earlier sample: %r" % inc[7])
 check(abs(inc[8]["ang_deg"] - 5.73) < 0.01 and "at save time" in inc[8]["ang_note"],
       "at save time finds the latest: %r" % inc[8])

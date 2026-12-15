@@ -13,7 +13,7 @@
   <img alt="Language C" src="https://img.shields.io/badge/C-qcc%20%2B%20make-555?style=flat-square&logo=c">
   <img alt="Soak 100 of 100" src="https://img.shields.io/badge/soak-100%2F100%20committed-34d399?style=flat-square">
   <img alt="Chaos 17 of 17" src="https://img.shields.io/badge/chaos%20matrix-17%2F17%20pass-34d399?style=flat-square">
-  <img alt="Host tests 235" src="https://img.shields.io/badge/host%20tests-235%20pass-34d399?style=flat-square">
+  <a href="https://github.com/codeswithroh/baton/actions/workflows/test.yml"><img alt="Host tests" src="https://img.shields.io/github/actions/workflow/status/codeswithroh/baton/test.yml?branch=main&label=host%20tests&style=flat-square"></a>
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square"></a>
 </p>
 
@@ -26,6 +26,9 @@
   <a href="docs/BUILD.md">Build guide</a> ·
   <a href="docs/SUBMISSION.md">Hackathon write-up</a>
 </p>
+
+<p align="center"><img src="docs/demo.gif" alt="Recorded on QNX 8.0: a good build shadows, hands over and commits, then a build with a units bug is refused in shadow" width="100%"></p>
+<p align="center"><sub>Recorded live on QNX 8.0 in QEMU: a good build shadows, hands over and is committed; then a units bug is refused before it reaches the motor.</sub></p>
 
 ![The Baton live console: KPIs, two balancing pendulums on QNX 8.0, and the upgrade in flight](docs/console-overview.png)
 
