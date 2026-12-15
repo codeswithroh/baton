@@ -1,0 +1,19 @@
+name: host tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Portable half (state format, shadow ring, record/replay, rollout, trust, coverage)
+        run: make test
+      - name: Console server
+        run: python3 host/dashboard/test_server.py
